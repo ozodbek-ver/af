@@ -1,0 +1,1782 @@
+#!/usr/bin/env python3
+"""
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                                                                              ║
+║    ██████╗ ███████╗██╗  ██╗ ██████╗ ███████╗                               ║
+║    ██╔══██╗██╔════╝██║ ██╔╝██╔═══██╗██╔════╝                               ║
+║    ██████╔╝█████╗  █████╔╝ ██║   ██║███████╗                               ║
+║    ██╔══██╗██╔══╝  ██╔═██╗ ██║   ██║╚════██║                               ║
+║    ██████╔╝███████╗██║  ██╗╚██████╔╝███████║                               ║
+║    ╚═════╝ ╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝                               ║
+║                                                                              ║
+║    🎨 CREATOR OPERATING SYSTEM — v14.0                                       ║
+║    Game Dev • Documents • 3D Design • Printing • Creative Tools              ║
+║                                                                              ║
+║    APPS: Word Studio • Game Studio • 3D Creator • Print Studio               ║
+║          Notepad • File Manager • Browser • Snake • Settings                 ║
+║                                                                              ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+HOW TO RUN:
+    python bekos.py
+
+REQUIREMENTS:
+    Python 3.8+ with Tkinter
+    pip install pillow tkinterweb
+    Linux: sudo apt install python3-tk python3-pil.imagetk
+"""
+
+import tkinter as tk
+from tkinter import messagebox, simpledialog, filedialog, font as tkfont
+import json
+import math
+import random
+import sys
+import os
+import io
+from datetime import datetime
+from pathlib import Path
+from typing import Optional, Dict, List, Tuple, Any
+
+# ── Optional imports ───────────────────────────────────────────────────────
+try:
+    from PIL import Image, ImageTk, ImageDraw, ImageFont
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+try:
+    from tkinterweb import HtmlFrame
+    HAS_WEB = True
+except ImportError:
+    HAS_WEB = False
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                         STORAGE MANAGER                                    ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class Storage:
+    """JSON persistence for all system and user data."""
+
+    def __init__(self, path: str = "bekos_data.json"):
+        self._path = Path(path)
+        self.data = self._load()
+
+    def _load(self) -> dict:
+        if self._path.exists():
+            try:
+                with open(self._path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except (json.JSONDecodeError, IOError):
+                pass
+        return self._defaults()
+
+    def _defaults(self) -> dict:
+        return {
+            "theme": "dark",
+            "wallpaper_type": "color",
+            "wallpaper_color": "#1a1a2e",
+            "wallpaper_image": "",
+            "fullscreen": True,
+            "files": {
+                "Documents": {
+                    "welcome.txt": (
+                        "Welcome to bekOS v14.0 CREATOR!\n\n"
+                        "Creative Tools:\n"
+                        "• Word Studio — Professional document editor\n"
+                        "• Game Studio — Visual game creator\n"
+                        "• 3D Creator — Simple 3D world builder\n"
+                        "• Print Studio — 3D print preparation\n\n"
+                        "Right-click desktop for quick actions.\n"
+                        "All files saved automatically."
+                    ),
+                },
+                "Projects": {},
+                "Models": {},
+                "Downloads": {},
+            },
+            "snake_high": 0,
+        }
+
+    def get(self, key: str, default=None):
+        keys = key.split(".")
+        val = self.data
+        for k in keys:
+            if isinstance(val, dict):
+                val = val.get(k, default)
+            else:
+                return default
+        return val
+
+    def set(self, key: str, value, save: bool = True):
+        keys = key.split(".")
+        d = self.data
+        for k in keys[:-1]:
+            if k not in d or not isinstance(d[k], dict):
+                d[k] = {}
+            d = d[k]
+        d[keys[-1]] = value
+        if save:
+            self._write()
+
+    def _write(self):
+        try:
+            with open(self._path, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=2)
+        except IOError:
+            pass
+
+    def get_fs(self) -> dict:
+        return self.data.get("files", {})
+
+    def set_fs(self, fs: dict):
+        self.data["files"] = fs
+        self._write()
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                      VIRTUAL FILE SYSTEM                                   ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class VirtualFS:
+    """Hierarchical in-memory file system backed by Storage."""
+
+    def __init__(self, storage: Storage):
+        self._storage = storage
+        self._tree = storage.get_fs()
+        for d in ["Documents", "Projects", "Models", "Downloads"]:
+            if d not in self._tree:
+                self._tree[d] = {}
+        self._save()
+
+    def _save(self):
+        self._storage.set_fs(self._tree)
+
+    def _node(self, path: str) -> Optional[dict]:
+        if not path or path == "/":
+            return self._tree
+        parts = [p for p in path.strip("/").split("/") if p]
+        cur = self._tree
+        for p in parts:
+            if p not in cur or not isinstance(cur[p], dict):
+                return None
+            cur = cur[p]
+        return cur
+
+    def _parent(self, path: str) -> Tuple[Optional[dict], str]:
+        parts = [p for p in path.strip("/").split("/") if p]
+        if not parts:
+            return None, ""
+        name = parts[-1]
+        if len(parts) == 1:
+            return self._tree, name
+        parent = self._node("/" + "/".join(parts[:-1]))
+        return parent, name
+
+    def list_dir(self, path: str = "/") -> List[str]:
+        n = self._node(path)
+        return sorted(n.keys()) if isinstance(n, dict) else []
+
+    def list_types(self, path: str = "/") -> List[Tuple[str, bool]]:
+        n = self._node(path)
+        if not isinstance(n, dict):
+            return []
+        return sorted((k, isinstance(v, dict)) for k, v in n.items())
+
+    def is_dir(self, path: str) -> bool:
+        return isinstance(self._node(path), dict)
+
+    def is_file(self, path: str) -> bool:
+        p, n = self._parent(path)
+        return isinstance(p, dict) and n in p and isinstance(p[n], str)
+
+    def read(self, path: str) -> Optional[str]:
+        p, n = self._parent(path)
+        if isinstance(p, dict) and n in p and isinstance(p[n], str):
+            return p[n]
+        return None
+
+    def write(self, path: str, content: str) -> bool:
+        p, n = self._parent(path)
+        if isinstance(p, dict) and n in p and isinstance(p[n], str):
+            p[n] = content
+            self._save()
+            return True
+        return False
+
+    def create_file(self, parent_path: str, name: str, content: str = "") -> bool:
+        if not name or "/" in name:
+            return False
+        p = self._node(parent_path)
+        if isinstance(p, dict) and name not in p:
+            p[name] = content
+            self._save()
+            return True
+        return False
+
+    def mkdir(self, parent_path: str, name: str) -> bool:
+        if not name or "/" in name:
+            return False
+        p = self._node(parent_path)
+        if isinstance(p, dict) and name not in p:
+            p[name] = {}
+            self._save()
+            return True
+        return False
+
+    def delete(self, path: str) -> bool:
+        p, n = self._parent(path)
+        if isinstance(p, dict) and n in p:
+            if isinstance(p[n], dict) and p[n]:
+                return False
+            del p[n]
+            self._save()
+            return True
+        return False
+
+    def all_files(self) -> List[str]:
+        r = []
+        def walk(d, prefix=""):
+            for k, v in sorted(d.items()):
+                fp = f"{prefix}/{k}" if prefix else f"/{k}"
+                if isinstance(v, str):
+                    r.append(fp)
+                elif isinstance(v, dict):
+                    walk(v, fp)
+        walk(self._tree)
+        return r
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                         THEME MANAGER                                      ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class Theme:
+    SCHEMES = {
+        "dark": {
+            "desktop": "#1a1a2e",
+            "taskbar_bg": "#0f0f24", "taskbar_fg": "#c8ccd4",
+            "taskbar_border": "#2a2a4a",
+            "start_bg": "#5b6cf0", "start_fg": "#ffffff",
+            "menu_bg": "#1e1f36", "menu_header": "#5b6cf0",
+            "menu_item_bg": "#1e1f36", "menu_item_fg": "#c8ccd4",
+            "menu_item_hover": "#2a2b48", "menu_border": "#2a2b4a",
+            "win_border": "#2a2b4a", "win_border_active": "#5b6cf0",
+            "win_title_bg": "#1e1f36", "win_title_fg": "#e4e6ed",
+            "win_title_dim": "#888a9a", "win_body": "#15162a",
+            "win_body_fg": "#e4e6ed",
+            "btn_bg": "#262748", "btn_fg": "#c8ccd4", "btn_hover": "#363758",
+            "btn_primary": "#5b6cf0", "btn_success": "#34d058",
+            "btn_danger": "#f85149", "btn_warning": "#f0a020",
+            "entry_bg": "#0e0f24", "entry_fg": "#e4e6ed",
+            "entry_select": "#5b6cf0", "separator": "#2a2b4a",
+            "icon_fg": "#c8ccd4",
+            "task_btn_bg": "#262748", "task_btn_fg": "#c8ccd4",
+            "task_btn_active": "#5b6cf0",
+            "close_btn": "#ff5f57", "min_btn": "#febc2e", "max_btn": "#28c840",
+        },
+        "light": {
+            "desktop": "#eef0f4",
+            "taskbar_bg": "#ffffff", "taskbar_fg": "#1a1a2e",
+            "taskbar_border": "#d0d4de",
+            "start_bg": "#5b6cf0", "start_fg": "#ffffff",
+            "menu_bg": "#ffffff", "menu_header": "#5b6cf0",
+            "menu_item_bg": "#ffffff", "menu_item_fg": "#1a1a2e",
+            "menu_item_hover": "#f0f2f6", "menu_border": "#d0d4de",
+            "win_border": "#d0d4de", "win_border_active": "#5b6cf0",
+            "win_title_bg": "#f6f7fa", "win_title_fg": "#1a1a2e",
+            "win_title_dim": "#8a8c9a", "win_body": "#ffffff",
+            "win_body_fg": "#1a1a2e",
+            "btn_bg": "#f0f2f6", "btn_fg": "#1a1a2e", "btn_hover": "#e0e2e8",
+            "btn_primary": "#5b6cf0", "btn_success": "#34d058",
+            "btn_danger": "#f85149", "btn_warning": "#f0a020",
+            "entry_bg": "#ffffff", "entry_fg": "#1a1a2e",
+            "entry_select": "#5b6cf0", "separator": "#d0d4de",
+            "icon_fg": "#1a1a2e",
+            "task_btn_bg": "#f0f2f6", "task_btn_fg": "#1a1a2e",
+            "task_btn_active": "#5b6cf0",
+            "close_btn": "#ff5f57", "min_btn": "#febc2e", "max_btn": "#28c840",
+        },
+    }
+
+    def __init__(self, storage: Storage):
+        self._storage = storage
+        self._current = storage.get("theme", "dark")
+
+    def get(self, key: str, fallback: str = "#000") -> str:
+        return self.SCHEMES.get(self._current, {}).get(key, fallback)
+
+    @property
+    def name(self) -> str:
+        return self._current
+
+    def toggle(self):
+        self._current = "light" if self._current == "dark" else "dark"
+        self._storage.set("theme", self._current)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                       WINDOW MANAGER                                      ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class WindowManager:
+    def __init__(self):
+        self._windows: List["OSWindow"] = []
+        self._active: Optional["OSWindow"] = None
+
+    def register(self, w: "OSWindow"):
+        if w not in self._windows:
+            self._windows.append(w)
+        self.focus(w)
+
+    def unregister(self, w: "OSWindow"):
+        if w in self._windows:
+            self._windows.remove(w)
+        if self._active is w:
+            self._active = self._windows[-1] if self._windows else None
+            if self._active:
+                self.focus(self._active)
+
+    def focus(self, w: "OSWindow"):
+        if w in self._windows:
+            self._windows.remove(w)
+            self._windows.append(w)
+        if self._active and self._active is not w:
+            self._active._set_inactive()
+        self._active = w
+        w._set_active()
+        w.frame.lift()
+
+    @property
+    def active(self) -> Optional["OSWindow"]:
+        return self._active
+
+    @property
+    def all_windows(self) -> List["OSWindow"]:
+        return list(self._windows)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                      BASE OS WINDOW (macOS-STYLE)                          ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class OSWindow:
+    _counter = 0
+
+    def __init__(self, bekos: "BekOS", title: str, width: int = 540,
+                 height: int = 400, resizable: bool = True):
+        OSWindow._counter += 1
+        self._id = OSWindow._counter
+        self._bekos = bekos
+        self._theme = bekos.theme
+        self._resizable = resizable
+        self._minimized = False
+        self._maximized = False
+        self._saved = None
+        self._active = False
+        self._dx = self._dy = 0
+        self._sw = width; self._sh = height
+        self._sx = self._sy = 0
+
+        dw = bekos.desktop.winfo_width() or 900
+        dh = bekos.desktop.winfo_height() or 600
+        x = max(20, min(dw - width - 20, (dw - width) // 2 + random.randint(-80, 80)))
+        y = max(20, min(dh - height - 60, (dh - height) // 2 + random.randint(-40, 40)))
+
+        T = bekos.theme.get
+        self.frame = tk.Frame(bekos.desktop, bd=0, highlightthickness=2,
+                              highlightbackground=T("win_border"), bg=T("win_body"))
+        self.frame.place(x=x, y=y, width=width, height=height)
+
+        self._bar = tk.Frame(self.frame, bg=T("win_title_bg"), height=36)
+        self._bar.pack(fill=tk.X, side=tk.TOP); self._bar.pack_propagate(False)
+
+        bf = tk.Frame(self._bar, bg=T("win_title_bg"))
+        bf.pack(side=tk.LEFT, padx=10, pady=8)
+        for ck, cmd in [("close_btn", self.close), ("min_btn", self.minimize),
+                         ("max_btn", self.toggle_max)]:
+            cv = tk.Canvas(bf, width=12, height=12, bg=T("win_title_bg"),
+                          highlightthickness=0, cursor="hand2")
+            cv.pack(side=tk.LEFT, padx=3)
+            cv.create_oval(1, 1, 11, 11, fill=T(ck), outline=T(ck))
+            cv.bind("<Button-1>", lambda e, c=cmd: c())
+
+        self._title_lbl = tk.Label(self._bar, text=title, bg=T("win_title_bg"),
+                                   fg=T("win_title_fg"),
+                                   font=("Segoe UI", 10, "bold"), anchor="w")
+        self._title_lbl.pack(side=tk.LEFT, padx=(16, 0), fill=tk.X, expand=True)
+
+        self.body = tk.Frame(self.frame, bg=T("win_body"))
+        self.body.pack(fill=tk.BOTH, expand=True)
+
+        if resizable:
+            self._grip = tk.Label(self.frame, text="◢", bg=T("win_title_bg"),
+                                  fg=T("win_border"), font=("Segoe UI", 7),
+                                  cursor="sizing")
+            self._grip.place(relx=1, rely=1, anchor="se", x=-1, y=-1)
+            self._grip.bind("<ButtonPress-1>", self._rs_start)
+            self._grip.bind("<B1-Motion>", self._rs_drag)
+
+        for wgt in (self._bar, self._title_lbl):
+            wgt.bind("<ButtonPress-1>", self._drag_start)
+            wgt.bind("<B1-Motion>", self._drag_move)
+
+        self.frame.bind("<Button-1>", lambda e: self.focus())
+        self._bar.bind("<Button-1>", lambda e: self.focus(), add="+")
+
+        bekos.wm.register(self); bekos.taskbar.add_button(self)
+
+    def _drag_start(self, ev):
+        if self._maximized: return
+        self._dx = ev.x_root - self.frame.winfo_x()
+        self._dy = ev.y_root - self.frame.winfo_y(); self.focus()
+
+    def _drag_move(self, ev):
+        if self._maximized: return
+        nx = max(0, min(ev.x_root - self._dx, self._bekos.desktop.winfo_width() - 60))
+        ny = max(0, min(ev.y_root - self._dy, self._bekos.desktop.winfo_height() - 30))
+        self.frame.place(x=nx, y=ny)
+
+    def _rs_start(self, ev):
+        if self._maximized: return
+        self._sw = self.frame.winfo_width(); self._sh = self.frame.winfo_height()
+        self._sx, self._sy = ev.x_root, ev.y_root
+
+    def _rs_drag(self, ev):
+        if self._maximized: return
+        nw = max(280, self._sw + ev.x_root - self._sx)
+        nh = max(180, self._sh + ev.y_root - self._sy)
+        self.frame.place(width=nw, height=nh)
+
+    def focus(self): self._bekos.wm.focus(self)
+
+    def _set_active(self):
+        self._active = True; T = self._theme.get
+        self.frame.config(highlightbackground=T("win_border_active"))
+        self._title_lbl.config(fg=T("win_title_fg"))
+
+    def _set_inactive(self):
+        self._active = False; T = self._theme.get
+        self.frame.config(highlightbackground=T("win_border"))
+        self._title_lbl.config(fg=T("win_title_dim"))
+
+    def minimize(self):
+        self._minimized = True; self.frame.place_forget(); self._bekos.taskbar.refresh()
+
+    def restore(self):
+        self._minimized = False
+        x, y = self.frame.winfo_x(), self.frame.winfo_y()
+        w = self.frame.winfo_width() or 540; h = self.frame.winfo_height() or 400
+        if x < 10 and y < 10:
+            dw = self._bekos.desktop.winfo_width() or 900
+            dh = self._bekos.desktop.winfo_height() or 600
+            x, y = (dw - w) // 2, (dh - h) // 2
+        self.frame.place(x=x, y=y, width=w, height=h)
+        self.focus(); self._bekos.taskbar.refresh()
+
+    def toggle_max(self):
+        if self._maximized:
+            self._maximized = False
+            if self._saved: self.frame.place(x=self._saved[0], y=self._saved[1],
+                                            width=self._saved[2], height=self._saved[3])
+        else:
+            self._saved = (self.frame.winfo_x(), self.frame.winfo_y(),
+                          self.frame.winfo_width(), self.frame.winfo_height())
+            self._maximized = True
+            self.frame.place(x=0, y=0, width=self._bekos.desktop.winfo_width(),
+                            height=self._bekos.desktop.winfo_height() - Taskbar.HEIGHT)
+
+    def close(self):
+        if self.on_close():
+            self._bekos.wm.unregister(self); self._bekos.taskbar.remove_button(self)
+            try: self.frame.destroy()
+            except tk.TclError: pass
+
+    def on_close(self) -> bool: return True
+
+    def set_title(self, text: str):
+        self._title_lbl.config(text=text); self._bekos.taskbar.refresh()
+
+    def apply_theme(self):
+        T = self._theme.get; ac = self._active
+        self.frame.config(highlightbackground=T("win_border_active") if ac else T("win_border"),
+                          bg=T("win_body"))
+        self._bar.config(bg=T("win_title_bg"))
+        self._title_lbl.config(bg=T("win_title_bg"),
+                               fg=T("win_title_fg") if ac else T("win_title_dim"))
+        self.body.config(bg=T("win_body"))
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                           TASKBAR + START MENU + DESKTOP ICON              ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class Taskbar:
+    HEIGHT = 44
+    def __init__(self, bekos: "BekOS"):
+        self._bekos = bekos; self._btns: Dict[OSWindow, tk.Button] = {}
+        self._cid = None; self._build()
+    def _build(self):
+        T = self._bekos.theme.get
+        self.bar = tk.Frame(self._bekos.root, bg=T("taskbar_bg"), height=self.HEIGHT,
+                           highlightthickness=1, highlightbackground=T("taskbar_border"))
+        self.bar.pack(side=tk.BOTTOM, fill=tk.X); self.bar.pack_propagate(False)
+        self._sbtn = tk.Button(self.bar, text="⊞  bekOS", bg=T("start_bg"),
+                              fg=T("start_fg"), font=("Segoe UI", 10, "bold"),
+                              relief="flat", bd=0, padx=14, cursor="hand2",
+                              command=self._bekos.toggle_menu)
+        self._sbtn.pack(side=tk.LEFT, padx=6, pady=5, ipady=3)
+        tk.Frame(self.bar, bg=T("taskbar_border"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=6)
+        self._area = tk.Frame(self.bar, bg=T("taskbar_bg"))
+        self._area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=4)
+        tray = tk.Frame(self.bar, bg=T("taskbar_bg")); tray.pack(side=tk.RIGHT, padx=12)
+        self._clock = tk.Label(tray, text="", bg=T("taskbar_bg"),
+                              fg=T("taskbar_fg"), font=("Segoe UI", 9)); self._clock.pack()
+        self._tick()
+    def _tick(self):
+        try: self._clock.config(text=datetime.now().strftime("%H:%M  %d %b %Y"))
+        except: pass
+        self._cid = self._bekos.root.after(1000, self._tick)
+    def add_button(self, win: OSWindow):
+        T = self._bekos.theme.get; lbl = win._title_lbl.cget("text")[:22]
+        b = tk.Button(self._area, text=f"  {lbl}  ", bg=T("task_btn_bg"),
+                     fg=T("task_btn_fg"), font=("Segoe UI", 9), relief="flat",
+                     bd=0, padx=8, cursor="hand2", activebackground=T("task_btn_active"),
+                     activeforeground="white", command=lambda w=win: self._click(w))
+        b.pack(side=tk.LEFT, padx=2, pady=6, ipady=3); self._btns[win] = b
+    def remove_button(self, win: OSWindow):
+        if win in self._btns: self._btns[win].destroy(); del self._btns[win]
+    def refresh(self):
+        T = self._bekos.theme.get; aw = self._bekos.wm.active
+        for win, b in self._btns.items():
+            if win._minimized: b.config(bg=T("btn_hover"), relief="sunken")
+            elif win is aw: b.config(bg=T("task_btn_active"), fg="white", relief="flat")
+            else: b.config(bg=T("task_btn_bg"), fg=T("task_btn_fg"), relief="flat")
+    def _click(self, win: OSWindow):
+        if win._minimized: win.restore()
+        elif self._bekos.wm.active is win: win.minimize()
+        else: self._bekos.wm.focus(win)
+    def apply_theme(self):
+        T = self._bekos.theme.get
+        self.bar.config(bg=T("taskbar_bg"), highlightbackground=T("taskbar_border"))
+        self._area.config(bg=T("taskbar_bg")); self._clock.config(bg=T("taskbar_bg"), fg=T("taskbar_fg"))
+        self._sbtn.config(bg=T("start_bg"), fg=T("start_fg")); self.refresh()
+    def destroy(self):
+        if self._cid: self._bekos.root.after_cancel(self._cid)
+
+
+class StartMenu:
+    APPS = [
+        ("📄", "Word Studio", "wordstudio"), ("🎮", "Game Studio", "gamestudio"),
+        ("🧊", "3D Creator", "creator"), ("🖨", "Print Studio", "print3d"),
+        ("📝", "Notepad", "notepad"), ("📁", "File Manager", "files"),
+        ("🌐", "Browser", "browser"), ("🐍", "Snake Game", "snake"),
+        ("⚙", "Settings", "settings"),
+    ]
+    def __init__(self, bekos: "BekOS"):
+        self._bekos = bekos; self._vis = False; self._frm = None; self._bid = None
+    def toggle(self): self.hide() if self._vis else self.show()
+    def show(self):
+        if self._vis: return
+        self._vis = True; T = self._bekos.theme.get; W, H = 280, 460
+        y = self._bekos.root.winfo_height() - Taskbar.HEIGHT - H - 4
+        self._frm = tk.Frame(self._bekos.root, bg=T("menu_bg"),
+                            highlightthickness=1, highlightbackground=T("menu_border"))
+        self._frm.place(x=4, y=y, width=W, height=H); self._frm.lift()
+        hdr = tk.Frame(self._frm, bg=T("menu_header"), height=44)
+        hdr.pack(fill=tk.X); hdr.pack_propagate(False)
+        tk.Label(hdr, text="⊞  bekOS CREATE", bg=T("menu_header"), fg="white",
+                font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=14, pady=10)
+        tk.Frame(self._frm, bg=T("menu_border"), height=1).pack(fill=tk.X)
+        tk.Label(self._frm, text="  CREATIVE TOOLS", bg=T("menu_bg"), fg="#5b6cf0",
+                font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X, pady=(8,2), padx=6)
+        for ic, nm, aid in self.APPS: self._row(ic, nm, aid)
+        tk.Frame(self._frm, bg=T("menu_border"), height=1).pack(fill=tk.X, pady=4)
+        self._btn("⏻  Shut Down", self._sd)
+        self._bid = self._bekos.root.bind("<Button-1>", self._out, add="+")
+    def _row(self, ic, nm, aid):
+        T = self._bekos.theme.get; r = tk.Frame(self._frm, bg=T("menu_item_bg"), cursor="hand2")
+        r.pack(fill=tk.X, padx=3, pady=1)
+        il = tk.Label(r, text=ic, bg=T("menu_item_bg"), fg=T("menu_item_fg"), font=("Segoe UI Emoji", 13))
+        il.pack(side=tk.LEFT, padx=(10,4), pady=6)
+        nl = tk.Label(r, text=nm, bg=T("menu_item_bg"), fg=T("menu_item_fg"), font=("Segoe UI", 10), anchor="w")
+        nl.pack(side=tk.LEFT, fill=tk.X, expand=True); ws = [r, il, nl]
+        for w in ws:
+            w.bind("<Enter>", lambda e: [x.config(bg=T("menu_item_hover")) for x in ws])
+            w.bind("<Leave>", lambda e: [x.config(bg=T("menu_item_bg")) for x in ws])
+            w.bind("<Button-1>", lambda e, a=aid: [self.hide(), self._bekos.launch(a)])
+    def _btn(self, t, c):
+        T = self._bekos.theme.get
+        tk.Button(self._frm, text=t, bg=T("menu_item_bg"), fg=T("menu_item_fg"),
+                 font=("Segoe UI", 10), relief="flat", bd=0, anchor="w", padx=14, pady=8,
+                 cursor="hand2", activebackground=T("menu_item_hover"),
+                 command=lambda: [self.hide(), c()]).pack(fill=tk.X, padx=3)
+    def hide(self):
+        if not self._vis: return
+        self._vis = False
+        if self._frm:
+            try: self._frm.destroy()
+            except: pass; self._frm = None
+        if self._bid:
+            try: self._bekos.root.unbind("<Button-1>", self._bid)
+            except: pass; self._bid = None
+    def _out(self, ev):
+        if not self._frm: return
+        fx, fy = self._frm.winfo_rootx(), self._frm.winfo_rooty()
+        fw, fh = self._frm.winfo_width(), self._frm.winfo_height()
+        sb = self._bekos.taskbar._sbtn; sx, sy = sb.winfo_rootx(), sb.winfo_rooty()
+        sw, sh = sb.winfo_width(), sb.winfo_height()
+        if not (fx <= ev.x_root <= fx+fw and fy <= ev.y_root <= fy+fh) and \
+           not (sx <= ev.x_root <= sx+sw and sy <= ev.y_root <= sy+sh): self.hide()
+    def _sd(self):
+        if messagebox.askyesno("Shut Down", "Exit bekOS?"): self._bekos.shutdown()
+
+
+class DesktopIcon:
+    def __init__(self, bekos: "BekOS", e: str, t: str, aid: str, x: int, y: int):
+        self._bekos = bekos; self._aid = aid; T = bekos.theme.get
+        self._fr = tk.Frame(bekos.desktop, bg=T("desktop"), cursor="hand2"); self._fr.place(x=x, y=y)
+        self._ic = tk.Label(self._fr, text=e, bg=T("desktop"), fg=T("icon_fg"), font=("Segoe UI Emoji", 30))
+        self._ic.pack(pady=(6,2))
+        self._lb = tk.Label(self._fr, text=t, bg=T("desktop"), fg=T("icon_fg"),
+                           font=("Segoe UI", 8, "bold"), wraplength=80, justify="center")
+        self._lb.pack(); self._sel = False
+        for w in (self._fr, self._ic, self._lb):
+            w.bind("<Button-1>", self._cl); w.bind("<Double-Button-1>", lambda e: bekos.launch(aid))
+            w.bind("<Enter>", self._en); w.bind("<Leave>", self._lv)
+    def _cl(self, ev):
+        self._bekos.deselect(); self._sel = True; T = self._bekos.theme.get
+        for w in (self._fr, self._ic, self._lb): w.config(bg=T("btn_primary"))
+        self._ic.config(fg="white"); self._lb.config(fg="white")
+    def deselect(self):
+        self._sel = False; T = self._bekos.theme.get
+        for w in (self._fr, self._ic, self._lb): w.config(bg=T("desktop"))
+        self._ic.config(fg=T("icon_fg")); self._lb.config(fg=T("icon_fg"))
+    def _en(self, ev):
+        if not self._sel:
+            T = self._bekos.theme.get
+            for w in (self._fr, self._ic, self._lb): w.config(bg=T("btn_hover"))
+    def _lv(self, ev):
+        if not self._sel: self.deselect()
+    def apply_theme(self):
+        if not self._sel: self.deselect()
+
+
+class DesktopContextMenu:
+    def __init__(self, bekos: "BekOS"):
+        self._bekos = bekos; self._m = None
+    def show(self, ev):
+        if self._m: self._m.destroy()
+        T = self._bekos.theme.get
+        self._m = tk.Menu(self._bekos.root, tearoff=0, bg=T("menu_bg"), fg=T("menu_item_fg"),
+                         activebackground=T("menu_item_hover"), font=("Segoe UI", 10))
+        self._m.add_command(label="📄 New File", command=self._nf)
+        self._m.add_command(label="📁 New Folder", command=self._nd)
+        self._m.add_separator()
+        self._m.add_command(label="📝 Open Notepad", command=lambda: self._bekos.launch("notepad"))
+        self._m.add_command(label="📄 Open Word Studio", command=lambda: self._bekos.launch("wordstudio"))
+        self._m.add_separator()
+        self._m.add_command(label="🔄 Refresh", command=lambda: self._bekos.refresh_theme())
+        self._m.add_command(label="🖼 Change Wallpaper", command=self._wp)
+        try: self._m.tk_popup(ev.x_root, ev.y_root)
+        finally: self._m.grab_release()
+    def _nf(self):
+        n = simpledialog.askstring("New File", "File name:")
+        if n and n.strip(): self._bekos.vfs.create_file("/Documents", n.strip(), "")
+    def _nd(self):
+        n = simpledialog.askstring("New Folder", "Folder name:")
+        if n and n.strip(): self._bekos.vfs.mkdir("/Documents", n.strip())
+    def _wp(self):
+        p = filedialog.askopenfilename(title="Choose Wallpaper",
+                                      filetypes=[("Images", "*.png *.jpg *.jpeg"), ("All", "*.*")])
+        if p: self._bekos.set_wp("image", image_path=p)
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                    NOTEPAD APP                                            ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class NotepadApp(OSWindow):
+    def __init__(self, bekos: "BekOS", path: str = None):
+        super().__init__(bekos, "📝 Notepad", 680, 500)
+        self._fp = path; self._mod = False; self._build()
+        if path: self._load(path)
+    def _build(self):
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=32); tb.pack(fill=tk.X); tb.pack_propagate(False)
+        for txt, cmd in [("New", self._new), ("Open", self._open), ("Save", self._save), ("Save As", self._svas)]:
+            tk.Button(tb, text=txt, command=cmd, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("Segoe UI", 9), relief="flat", bd=0, padx=12, cursor="hand2",
+                     activebackground=T("btn_hover")).pack(side=tk.LEFT, ipady=2, padx=1)
+        tk.Frame(self.body, bg=T("separator"), height=1).pack(fill=tk.X)
+        tf = tk.Frame(self.body, bg=T("win_body")); tf.pack(fill=tk.BOTH, expand=True)
+        sb = tk.Scrollbar(tf); sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self._txt = tk.Text(tf, bg=T("entry_bg"), fg=T("entry_fg"), insertbackground=T("entry_fg"),
+                           selectbackground=T("entry_select"), font=("Consolas", 11),
+                           wrap=tk.WORD, relief="flat", bd=8, undo=True, yscrollcommand=sb.set)
+        self._txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True); sb.config(command=self._txt.yview)
+        self._sts = tk.Label(self.body, text=" Ready", anchor="w", bg=T("btn_bg"),
+                            fg=T("btn_fg"), font=("Segoe UI", 8), padx=8)
+        self._sts.pack(fill=tk.X, side=tk.BOTTOM)
+        self._txt.bind("<Control-n>", lambda e: self._new())
+        self._txt.bind("<Control-o>", lambda e: self._open())
+        self._txt.bind("<Control-s>", lambda e: self._save())
+        self._txt.bind("<<Modified>>", self._onm); self._txt.bind("<KeyRelease>", self._upd)
+        self._utitle()
+    def _upd(self, ev=None):
+        try:
+            p = self._txt.index(tk.INSERT); l, c = p.split(".")
+            self._sts.config(text=f" Ln {l}, Col {int(c)+1}")
+        except: pass
+    def _onm(self, ev=None):
+        if self._txt.edit_modified(): self._mod = True; self._txt.edit_modified(False); self._utitle()
+    def _utitle(self):
+        fn = self._fp if self._fp else "Untitled"; self.set_title(f"📝 {fn}{' ●' if self._mod else ''}")
+    def _new(self):
+        if self._mod and not self._ask(): return
+        self._txt.delete("1.0", tk.END); self._fp = None; self._mod = False; self._utitle()
+    def _open(self):
+        fl = self._bekos.vfs.all_files()
+        if not fl: messagebox.showinfo("Open", "No files."); return
+        ch = simpledialog.askstring("Open", "Enter path:\n"+"\n".join(f"  • {f}" for f in fl[:15]))
+        if ch: self._load(ch.strip())
+    def _load(self, p: str):
+        ct = self._bekos.vfs.read(p)
+        if ct is not None:
+            self._txt.delete("1.0", tk.END); self._txt.insert("1.0", ct)
+            self._fp = p; self._mod = False; self._utitle()
+        else: messagebox.showerror("Error", f"Cannot open: {p}")
+    def _save(self):
+        if self._fp: self._bekos.vfs.write(self._fp, self._txt.get("1.0", "end-1c")); self._mod = False; self._utitle()
+        else: self._svas()
+    def _svas(self):
+        n = simpledialog.askstring("Save As", "Path (e.g., /Documents/file.txt):")
+        if not n: return
+        n = n.strip(); parts = n.strip("/").split("/")
+        pp = "/" + "/".join(parts[:-1]) if len(parts) > 1 else "/Documents"
+        fn = parts[-1] if parts else "untitled.txt"
+        if fn and self._bekos.vfs.create_file(pp, fn, self._txt.get("1.0", "end-1c")):
+            self._fp = f"{pp}/{fn}".replace("//", "/"); self._mod = False; self._utitle()
+    def _ask(self) -> bool:
+        a = messagebox.askyesnocancel("Unsaved", "Save before closing?")
+        if a is None: return False
+        if a: self._save()
+        return True
+    def on_close(self) -> bool: return not self._mod or self._ask()
+    def apply_theme(self):
+        super().apply_theme(); T = self._theme.get
+        self._txt.config(bg=T("entry_bg"), fg=T("entry_fg"), insertbackground=T("entry_fg"),
+                        selectbackground=T("entry_select"))
+        self._sts.config(bg=T("btn_bg"), fg=T("btn_fg"))
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                    FILE MANAGER APP                                       ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class FileManagerApp(OSWindow):
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "📁 File Manager", 680, 500); self._cwd = "/"; self._build(); self._refresh()
+    def _build(self):
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=34); tb.pack(fill=tk.X); tb.pack_propagate(False)
+        for t, c in [("🏠 Home", self._r), ("⬆ Up", self._u), ("📁+ Folder", self._md),
+                     ("📄+ File", self._mf), ("🗑 Delete", self._dl), ("🔄 Refresh", self._refresh)]:
+            tk.Button(tb, text=t, command=c, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("Segoe UI", 9), relief="flat", bd=0, padx=8, cursor="hand2",
+                     activebackground=T("btn_hover")).pack(side=tk.LEFT, ipady=2, padx=1)
+        self._pl = tk.Label(self.body, text="📍 /", bg=T("win_body"), fg=T("win_body_fg"),
+                           font=("Consolas", 9), anchor="w", padx=10, pady=6); self._pl.pack(fill=tk.X)
+        tk.Frame(self.body, bg=T("separator"), height=1).pack(fill=tk.X)
+        self._lb = tk.Listbox(self.body, bg=T("entry_bg"), fg=T("entry_fg"),
+                             selectbackground=T("entry_select"), selectforeground="white",
+                             font=("Consolas", 11), relief="flat", bd=0, activestyle="none")
+        self._lb.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self._lb.bind("<Double-Button-1>", self._db); self._lb.bind("<Return>", self._db)
+    def _refresh(self):
+        self._lb.delete(0, tk.END)
+        if self._cwd != "/": self._lb.insert(tk.END, "📂  ..")
+        for n, d in self._bekos.vfs.list_types(self._cwd):
+            self._lb.insert(tk.END, f"  {'📁' if d else '📄'}  {n}")
+        self._pl.config(text=f"📍 {self._cwd}")
+    def _sn(self):
+        s = self._lb.curselection()
+        if not s: return None
+        t = self._lb.get(s[0]); return ".." if ".." in t else t.split("  ",1)[-1].strip()
+    def _sp(self):
+        n = self._sn()
+        if n is None: return None
+        if n == "..": return "/".join(self._cwd.rstrip("/").split("/")[:-1]) or "/"
+        return f"{self._cwd.rstrip('/')}/{n}"
+    def _db(self, ev=None):
+        p = self._sp()
+        if not p: return
+        if self._bekos.vfs.is_dir(p): self._cwd = p; self._refresh()
+        elif self._bekos.vfs.is_file(p): NotepadApp(self._bekos, p)
+    def _r(self): self._cwd = "/"; self._refresh()
+    def _u(self): self._cwd = "/".join(self._cwd.rstrip("/").split("/")[:-1]) or "/"; self._refresh()
+    def _md(self):
+        n = simpledialog.askstring("New Folder", "Name:")
+        if n and n.strip():
+            if self._bekos.vfs.mkdir(self._cwd, n.strip()): self._refresh()
+            else: messagebox.showerror("Error", "Cannot create folder.")
+    def _mf(self):
+        n = simpledialog.askstring("New File", "Name:")
+        if n and n.strip():
+            if self._bekos.vfs.create_file(self._cwd, n.strip()):
+                self._refresh(); NotepadApp(self._bekos, f"{self._cwd.rstrip('/')}/{n.strip()}")
+            else: messagebox.showerror("Error", "Cannot create file.")
+    def _dl(self):
+        p = self._sp(); n = self._sn()
+        if not p or n == "..": return
+        if messagebox.askyesno("Delete", f"Delete '{n}'?"):
+            if self._bekos.vfs.delete(p): self._refresh()
+            else: messagebox.showerror("Error", "Cannot delete.")
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                    BROWSER APP                                            ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class BrowserApp(OSWindow):
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "🌐 Browser", 860, 600)
+        self._web = None; self._rdy = HAS_WEB; self._build()
+    def _build(self):
+        T = self._theme.get
+        uf = tk.Frame(self.body, bg=T("win_body")); uf.pack(fill=tk.X, padx=10, pady=(10,6))
+        tk.Label(uf, text="🔗", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("Segoe UI", 12)).pack(side=tk.LEFT, padx=(0,6))
+        self._ue = tk.Entry(uf, bg=T("entry_bg"), fg=T("entry_fg"),
+                           font=("Segoe UI", 11), relief="flat", bd=4)
+        self._ue.pack(side=tk.LEFT, fill=tk.X, expand=True); self._ue.insert(0, "https://www.google.com")
+        self._ue.bind("<Return>", lambda e: self._go())
+        tk.Button(uf, text="Go", command=self._go, bg=T("btn_primary"), fg="white",
+                 font=("Segoe UI", 10, "bold"), relief="flat", bd=0, padx=16, pady=4,
+                 cursor="hand2").pack(side=tk.LEFT, padx=(6,0))
+        ql = tk.Frame(self.body, bg=T("win_body")); ql.pack(fill=tk.X, padx=10)
+        for nm, url in [("Google","https://www.google.com"),("GitHub","https://www.github.com"),
+                        ("Wikipedia","https://www.wikipedia.org")]:
+            tk.Button(ql, text=nm, bg=T("btn_bg"), fg=T("btn_fg"), font=("Segoe UI", 9),
+                     relief="flat", bd=0, padx=10, pady=4, cursor="hand2",
+                     command=lambda u=url: self._ld(u)).pack(side=tk.LEFT, padx=2)
+        tk.Frame(self.body, bg=T("separator"), height=1).pack(fill=tk.X, padx=10)
+        self._ct = tk.Frame(self.body, bg="white"); self._ct.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+        if self._rdy:
+            try:
+                self._web = HtmlFrame(self._ct, messages_enabled=False)
+                self._web.pack(fill=tk.BOTH, expand=True); self._ld("https://www.google.com")
+            except: self._rdy = False; self._fb()
+        else: self._fb()
+    def _fb(self):
+        tk.Label(self._ct, text="\n\n🌐 Install: pip install tkinterweb\nRestart bekOS.",
+                bg="white", fg="#555", font=("Segoe UI", 12), justify=tk.CENTER).pack(expand=True)
+    def _ld(self, url: str):
+        self._ue.delete(0, tk.END); self._ue.insert(0, url); self._go()
+    def _go(self):
+        url = self._ue.get().strip()
+        if not url: return
+        if not url.startswith("http://") and not url.startswith("https://"): url = "https://" + url
+        if self._rdy and self._web:
+            try: self._web.load_website(url); self.set_title(f"🌐 {url[:40]}")
+            except Exception as e: messagebox.showerror("Error", f"Cannot load:\n{e}")
+        else: messagebox.showinfo("Browser", "Install tkinterweb:\npip install tkinterweb")
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║               📄 WORD STUDIO — RICH DOCUMENT EDITOR                        ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class WordStudioApp(OSWindow):
+    """Professional document editor with rich text, images, and PDF export."""
+
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "📄 Word Studio", 860, 620)
+        self._fp = None; self._mod = False
+        self._images: List[Dict] = []  # {path, photo, label}
+        self._build()
+
+    def _build(self):
+        T = self._theme.get
+
+        # ── Toolbar ─────────────────────────────────────────────
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=36)
+        tb.pack(fill=tk.X); tb.pack_propagate(False)
+
+        for txt, cmd in [
+            ("New", self._new), ("Open", self._open), ("Save", self._save),
+            ("🖼 Image", self._add_image), ("🖨 Print", self._print_doc),
+        ]:
+            tk.Button(tb, text=txt, command=cmd, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("Segoe UI", 9), relief="flat", bd=0, padx=10,
+                     cursor="hand2", activebackground=T("btn_hover")
+                     ).pack(side=tk.LEFT, ipady=2, padx=2)
+
+        # Formatting
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=4)
+
+        self._bold_var = tk.BooleanVar()
+        self._italic_var = tk.BooleanVar()
+        self._underline_var = tk.BooleanVar()
+
+        for txt, var, fnt in [("B", self._bold_var, "bold"),
+                               ("I", self._italic_var, "italic"),
+                               ("U", self._underline_var, "underline")]:
+            btn = tk.Checkbutton(tb, text=txt, variable=var, indicatoron=False,
+                                bg=T("btn_bg"), fg=T("btn_fg"),
+                                selectcolor=T("btn_primary"),
+                                font=("Segoe UI", 9, fnt), relief="flat", bd=0,
+                                padx=8, cursor="hand2",
+                                command=lambda v=var: self._apply_fmt(v))
+            btn.pack(side=tk.LEFT, ipady=2)
+
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=4)
+        tk.Label(tb, text="Size:", bg=T("btn_bg"), fg=T("btn_fg"),
+                font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=2)
+        self._size_var = tk.StringVar(value="12")
+        sz = tk.Spinbox(tb, textvariable=self._size_var, from_=8, to=48,
+                       width=3, bg=T("entry_bg"), fg=T("entry_fg"),
+                       relief="flat", bd=2, command=self._change_size)
+        sz.pack(side=tk.LEFT, padx=2)
+
+        # ── Editor area ────────────────────────────────────────
+        main = tk.Frame(self.body, bg=T("win_body"))
+        main.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
+
+        # Page simulation (centered)
+        page_frame = tk.Frame(main, bg="#555", padx=2, pady=2)
+        page_frame.pack(expand=True, fill=tk.BOTH)
+
+        self._page = tk.Text(page_frame, bg="white", fg="#111",
+                            font=("Segoe UI", 12), wrap=tk.WORD,
+                            relief="flat", bd=20, undo=True,
+                            padx=30, pady=30, spacing1=2, spacing2=2)
+        self._page.pack(fill=tk.BOTH, expand=True)
+
+        # Scrollbar
+        sb = tk.Scrollbar(self._page); sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self._page.config(yscrollcommand=sb.set); sb.config(command=self._page.yview)
+
+        # ── Formatting helpers ─────────────────────────────────
+        self._bold_font = tkfont.Font(self._page, self._page.cget("font"))
+        self._bold_font.configure(weight="bold")
+        self._page.tag_configure("bold", font=self._bold_font)
+        self._page.tag_configure("italic", font=("Segoe UI", 12, "italic"))
+        self._page.tag_configure("underline", underline=True)
+
+        # Bindings
+        self._page.bind("<<Modified>>", self._on_mod)
+
+    def _apply_fmt(self, var):
+        try:
+            tags = []
+            if self._bold_var.get(): tags.append("bold")
+            if self._italic_var.get(): tags.append("italic")
+            if self._underline_var.get(): tags.append("underline")
+
+            sel = self._page.tag_ranges(tk.SEL)
+            if sel:
+                for tag in ["bold", "italic", "underline"]:
+                    self._page.tag_remove(tag, sel[0], sel[1])
+                for tag in tags:
+                    self._page.tag_add(tag, sel[0], sel[1])
+        except tk.TclError:
+            pass
+
+    def _change_size(self):
+        try:
+            sz = int(self._size_var.get())
+            self._page.config(font=("Segoe UI", sz))
+        except: pass
+
+    def _add_image(self):
+        path = filedialog.askopenfilename(
+            title="Insert Image",
+            filetypes=[("Images", "*.png *.jpg *.jpeg *.gif"), ("All", "*.*")])
+        if path and HAS_PIL:
+            try:
+                img = Image.open(path)
+                img.thumbnail((400, 300), Image.LANCZOS)
+                photo = ImageTk.PhotoImage(img)
+                self._page.image_create(tk.END, image=photo)
+                self._page.insert(tk.END, "\n")
+                self._images.append({"photo": photo})  # keep reference
+                self._mod = True
+            except Exception as e:
+                messagebox.showerror("Error", f"Cannot insert image:\n{e}")
+        elif not HAS_PIL:
+            messagebox.showinfo("Info", "Install Pillow for image support:\npip install pillow")
+
+    def _on_mod(self, ev=None):
+        if self._page.edit_modified():
+            self._mod = True; self._page.edit_modified(False)
+
+    def _new(self):
+        if self._mod and not self._ask(): return
+        self._page.delete("1.0", tk.END); self._fp = None; self._mod = False
+
+    def _open(self):
+        fl = self._bekos.vfs.all_files()
+        if not fl: messagebox.showinfo("Open", "No files."); return
+        ch = simpledialog.askstring("Open", "Enter path:\n"+"\n".join(f"  • {f}" for f in fl[:15]))
+        if ch:
+            ct = self._bekos.vfs.read(ch.strip())
+            if ct is not None:
+                self._page.delete("1.0", tk.END); self._page.insert("1.0", ct)
+                self._fp = ch.strip(); self._mod = False
+            else: messagebox.showerror("Error", f"Cannot open: {ch}")
+
+    def _save(self):
+        if self._fp:
+            self._bekos.vfs.write(self._fp, self._page.get("1.0", "end-1c"))
+            self._mod = False
+        else: self._save_as()
+
+    def _save_as(self):
+        n = simpledialog.askstring("Save As", "Path (e.g., /Documents/doc.txt):")
+        if n:
+            n = n.strip(); parts = n.strip("/").split("/")
+            pp = "/" + "/".join(parts[:-1]) if len(parts) > 1 else "/Documents"
+            fn = parts[-1] if parts else "document.txt"
+            if self._bekos.vfs.create_file(pp, fn, self._page.get("1.0", "end-1c")):
+                self._fp = f"{pp}/{fn}".replace("//", "/"); self._mod = False
+
+    def _print_doc(self):
+        """Export document as HTML and open print dialog."""
+        content = self._page.get("1.0", "end-1c")
+        html = f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>bekOS Word Studio</title>
+<style>
+  body {{ font-family: 'Segoe UI', sans-serif; font-size: 12pt;
+         margin: 2cm; line-height: 1.6; color: #111; }}
+  @media print {{ body {{ margin: 1.5cm; }} }}
+</style></head><body>
+{content.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace(chr(10),'<br>')}
+</body></html>"""
+
+        path = filedialog.asksaveasfilename(
+            defaultextension=".html",
+            filetypes=[("HTML Document", "*.html"), ("All", "*.*")])
+        if path:
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(html)
+                # Open print dialog via system
+                import webbrowser
+                webbrowser.open(f"file://{os.path.abspath(path)}")
+                messagebox.showinfo("Print", f"Document saved to:\n{path}\n\n"
+                                    "Open this file and press Ctrl+P to print.")
+            except IOError as e:
+                messagebox.showerror("Error", f"Cannot export: {e}")
+
+    def _ask(self) -> bool:
+        a = messagebox.askyesnocancel("Unsaved", "Save before closing?")
+        if a is None: return False
+        if a: self._save()
+        return True
+
+    def on_close(self) -> bool:
+        return not self._mod or self._ask()
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║               🎮 GAME STUDIO — VISUAL GAME CREATOR                         ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class GameStudioApp(OSWindow):
+    """
+    Visual game creator.
+    - Scene editor with draggable objects
+    - Object types: player, enemy, platform, coin
+    - Save/load projects as JSON
+    - Play test mode
+    """
+
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "🎮 Game Studio", 800, 600)
+        self._objects: List[Dict] = []  # {type, x, y, w, h, color}
+        self._selected: Optional[int] = None
+        self._drag_obj: Optional[int] = None
+        self._drag_ox = self._drag_oy = 0
+        self._playing = False
+        self._player_pos = [100, 100]
+        self._score = 0
+        self._play_after = None
+        self._build()
+
+    def _build(self):
+        T = self._theme.get
+
+        # Toolbar
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=38)
+        tb.pack(fill=tk.X); tb.pack_propagate(False)
+
+        for txt, cmd in [
+            ("➕ Player", lambda: self._add("player")),
+            ("➕ Enemy", lambda: self._add("enemy")),
+            ("➕ Platform", lambda: self._add("platform")),
+            ("➕ Coin", lambda: self._add("coin")),
+        ]:
+            tk.Button(tb, text=txt, command=cmd, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("Segoe UI", 9), relief="flat", bd=0, padx=10,
+                     cursor="hand2", activebackground=T("btn_hover")
+                     ).pack(side=tk.LEFT, ipady=2, padx=1)
+
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=6)
+
+        tk.Button(tb, text="🗑 Delete", command=self._del, bg=T("btn_danger"),
+                 fg="white", font=("Segoe UI", 9), relief="flat", bd=0, padx=10,
+                 cursor="hand2").pack(side=tk.LEFT, ipady=2, padx=1)
+
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=6)
+
+        self._play_btn = tk.Button(tb, text="▶ Play Test", command=self._toggle_play,
+                                  bg=T("btn_success"), fg="white",
+                                  font=("Segoe UI", 9, "bold"), relief="flat",
+                                  bd=0, padx=12, cursor="hand2")
+        self._play_btn.pack(side=tk.LEFT, ipady=2, padx=1)
+
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=6)
+
+        for txt, cmd in [("💾 Save", self._save), ("📂 Load", self._load)]:
+            tk.Button(tb, text=txt, command=cmd, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("Segoe UI", 9), relief="flat", bd=0, padx=10,
+                     cursor="hand2", activebackground=T("btn_hover")
+                     ).pack(side=tk.LEFT, ipady=2, padx=1)
+
+        self._score_lbl = tk.Label(tb, text="Score: 0", bg=T("btn_bg"),
+                                   fg=T("btn_warning"), font=("Segoe UI", 10, "bold"))
+        self._score_lbl.pack(side=tk.RIGHT, padx=10)
+
+        # Scene canvas
+        self._canvas = tk.Canvas(self.body, bg="#0a0e14", highlightthickness=0)
+        self._canvas.pack(fill=tk.BOTH, expand=True)
+
+        # Canvas bindings
+        self._canvas.bind("<Button-1>", self._on_click)
+        self._canvas.bind("<B1-Motion>", self._on_drag)
+        self._canvas.bind("<ButtonRelease-1>", self._on_release)
+
+        # Key bindings for play mode
+        self.frame.bind("<Left>", lambda e: self._move_player(-5, 0))
+        self.frame.bind("<Right>", lambda e: self._move_player(5, 0))
+        self.frame.bind("<Up>", lambda e: self._move_player(0, -5))
+        self.frame.bind("<Down>", lambda e: self._move_player(0, 5))
+        self.frame.focus_set()
+
+        self._render()
+
+    def _add(self, obj_type: str):
+        colors = {"player": "#5b6cf0", "enemy": "#f85149",
+                  "platform": "#888", "coin": "#f0a020"}
+        sizes = {"player": (30, 30), "enemy": (30, 30),
+                 "platform": (80, 20), "coin": (20, 20)}
+        self._objects.append({
+            "type": obj_type, "x": 100 + len(self._objects)*20,
+            "y": 200, "w": sizes[obj_type][0], "h": sizes[obj_type][1],
+            "color": colors.get(obj_type, "#fff")
+        })
+        self._render()
+
+    def _del(self):
+        if self._selected is not None and 0 <= self._selected < len(self._objects):
+            del self._objects[self._selected]
+            self._selected = None; self._render()
+
+    def _on_click(self, ev):
+        if self._playing: return
+        # Select object
+        for i, obj in reversed(list(enumerate(self._objects))):
+            if (obj["x"] <= ev.x <= obj["x"] + obj["w"] and
+                    obj["y"] <= ev.y <= obj["y"] + obj["h"]):
+                self._selected = i
+                self._drag_obj = i
+                self._drag_ox = ev.x - obj["x"]
+                self._drag_oy = ev.y - obj["y"]
+                self._render(); return
+        self._selected = None; self._drag_obj = None; self._render()
+
+    def _on_drag(self, ev):
+        if self._drag_obj is not None and not self._playing:
+            obj = self._objects[self._drag_obj]
+            obj["x"] = ev.x - self._drag_ox
+            obj["y"] = ev.y - self._drag_oy
+            self._render()
+
+    def _on_release(self, ev):
+        self._drag_obj = None
+
+    def _toggle_play(self):
+        self._playing = not self._playing
+        if self._playing:
+            self._play_btn.config(text="⏹ Stop", bg="#f85149")
+            self._player_pos = [100, 100]
+            self._score = 0; self._score_lbl.config(text="Score: 0")
+            self._play_loop()
+        else:
+            self._play_btn.config(text="▶ Play Test", bg=T("btn_success"))
+            if self._play_after:
+                self.frame.after_cancel(self._play_after)
+                self._play_after = None
+            self._render()
+
+    def _move_player(self, dx, dy):
+        if not self._playing: return
+        self._player_pos[0] += dx
+        self._player_pos[1] += dy
+        # Check coin collection
+        for obj in self._objects:
+            if obj["type"] == "coin" and not obj.get("collected"):
+                if (abs(self._player_pos[0] - obj["x"]) < 25 and
+                        abs(self._player_pos[1] - obj["y"]) < 25):
+                    obj["collected"] = True
+                    self._score += 10
+                    self._score_lbl.config(text=f"Score: {self._score}")
+
+    def _play_loop(self):
+        if not self._playing: return
+        # Move enemies toward player
+        for obj in self._objects:
+            if obj["type"] == "enemy":
+                if obj["x"] < self._player_pos[0]: obj["x"] += 1
+                else: obj["x"] -= 1
+                if obj["y"] < self._player_pos[1]: obj["y"] += 1
+                else: obj["y"] -= 1
+        # Check enemy collision
+        for obj in self._objects:
+            if obj["type"] == "enemy":
+                if (abs(self._player_pos[0] - obj["x"]) < 25 and
+                        abs(self._player_pos[1] - obj["y"]) < 25):
+                    self._playing = False
+                    self._play_btn.config(text="▶ Play Test")
+                    self._score_lbl.config(text=f"Game Over! Score: {self._score}")
+                    self._render()
+                    return
+        self._render()
+        self._play_after = self.frame.after(30, self._play_loop)
+
+    def _render(self):
+        self._canvas.delete("all")
+        # Draw objects
+        for i, obj in enumerate(self._objects):
+            if obj.get("collected"): continue
+            outline = "#fff" if i == self._selected else ""
+            width = 2 if i == self._selected else 1
+            if obj["type"] == "player":
+                self._canvas.create_rectangle(
+                    obj["x"], obj["y"], obj["x"]+obj["w"], obj["y"]+obj["h"],
+                    fill=obj["color"], outline=outline, width=width)
+                self._canvas.create_text(
+                    obj["x"]+obj["w"]//2, obj["y"]+obj["h"]//2,
+                    text="P", fill="white", font=("Segoe UI", 12, "bold"))
+            elif obj["type"] == "enemy":
+                self._canvas.create_rectangle(
+                    obj["x"], obj["y"], obj["x"]+obj["w"], obj["y"]+obj["h"],
+                    fill=obj["color"], outline=outline, width=width)
+                self._canvas.create_text(
+                    obj["x"]+obj["w"]//2, obj["y"]+obj["h"]//2,
+                    text="E", fill="white", font=("Segoe UI", 12, "bold"))
+            elif obj["type"] == "coin":
+                cx, cy = obj["x"]+obj["w"]//2, obj["y"]+obj["h"]//2
+                self._canvas.create_oval(
+                    obj["x"], obj["y"], obj["x"]+obj["w"], obj["y"]+obj["h"],
+                    fill=obj["color"], outline=outline, width=width)
+            else:  # platform
+                self._canvas.create_rectangle(
+                    obj["x"], obj["y"], obj["x"]+obj["w"], obj["y"]+obj["h"],
+                    fill=obj["color"], outline=outline, width=width)
+
+        # Draw player in play mode
+        if self._playing:
+            px, py = self._player_pos
+            self._canvas.create_rectangle(px-10, py-10, px+10, py+10,
+                                         fill="#5b6cf0", outline="white", width=2)
+            self._canvas.create_text(px, py, text="YOU", fill="white",
+                                    font=("Segoe UI", 8, "bold"))
+
+    def _save(self):
+        data = json.dumps(self._objects, indent=2)
+        n = simpledialog.askstring("Save Project", "Project name:")
+        if n and n.strip():
+            self._bekos.vfs.create_file("/Projects", f"{n.strip()}.game", data)
+            messagebox.showinfo("Saved", f"Saved as {n.strip()}.game")
+
+    def _load(self):
+        fl = self._bekos.vfs.all_files()
+        games = [f for f in fl if f.endswith(".game")]
+        if not games: messagebox.showinfo("Load", "No game projects found."); return
+        ch = simpledialog.askstring("Load", "Enter path:\n"+"\n".join(f"  • {g}" for g in games))
+        if ch:
+            ct = self._bekos.vfs.read(ch.strip())
+            if ct:
+                try:
+                    self._objects = json.loads(ct)
+                    self._render()
+                except json.JSONDecodeError:
+                    messagebox.showerror("Error", "Invalid project file.")
+            else: messagebox.showerror("Error", "Cannot load project.")
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║               3D CREATOR + PRINT STUDIO + SNAKE + SETTINGS                 ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class Creator3DApp(OSWindow):
+    """Simple 3D world builder with camera controls."""
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "🧊 3D Creator", 800, 600)
+        self._objs: List[Dict] = []
+        self._cx, self._cy, self._cz = 0, -8, 15
+        self._rx, self._ry = 30, 0; self._drag = False; self._lx = self._ly = 0
+        self._build(); self._add_defaults(); self._render()
+
+    def _build(self):
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=36)
+        tb.pack(fill=tk.X); tb.pack_propagate(False)
+        for t, c in [("➕ Cube", self._add), ("🗑 Clear", self._clear),
+                     ("💾 Save", self._sv), ("📂 Load", self._ld)]:
+            tk.Button(tb, text=t, command=c, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("Segoe UI", 9), relief="flat", bd=0, padx=10,
+                     cursor="hand2", activebackground=T("btn_hover")).pack(side=tk.LEFT, ipady=2, padx=2)
+        self._cv = tk.Canvas(self.body, bg="#0a0a14", highlightthickness=0)
+        self._cv.pack(fill=tk.BOTH, expand=True)
+        self._cv.bind("<ButtonPress-1>", self._pr); self._cv.bind("<B1-Motion>", self._mv)
+        self._cv.bind("<MouseWheel>", self._sc); self._cv.bind("<Button-4>", self._su)
+        self._cv.bind("<Button-5>", self._sd)
+
+    def _add_defaults(self):
+        self._objs = [
+            {"x":0,"y":-2,"z":0,"w":8,"h":1,"d":8,"c":"#3a3a5a"},
+            {"x":0,"y":1,"z":0,"w":2,"h":2,"d":2,"c":"#5b6cf0"},
+            {"x":4,"y":0,"z":2,"w":1,"h":3,"d":1,"c":"#34d058"},
+        ]
+
+    def _add(self):
+        self._objs.append({"x":random.uniform(-3,3),"y":random.uniform(0,3),
+                           "z":random.uniform(-3,3),"w":1,"h":1,"d":1,
+                           "c":random.choice(["#5b6cf0","#34d058","#f85149","#f0a020","#ff5f57","#28c840"])})
+        self._render()
+
+    def _clear(self): self._objs.clear(); self._render()
+    def _sv(self):
+        d = json.dumps(self._objs, indent=2)
+        n = simpledialog.askstring("Save", "Project name:")
+        if n and n.strip(): self._bekos.vfs.create_file("/Projects", f"{n.strip()}.bekos3d", d)
+    def _ld(self):
+        p = filedialog.askopenfilename(filetypes=[("bekOS 3D","*.bekos3d"),("JSON","*.json"),("All","*.*")])
+        if p:
+            try:
+                with open(p) as f: self._objs = json.load(f); self._render()
+            except: messagebox.showerror("Error", "Cannot load.")
+    def _pr(self, ev): self._drag = True; self._lx, self._ly = ev.x, ev.y
+    def _mv(self, ev):
+        if not self._drag: return
+        self._ry += (ev.x-self._lx)*0.5; self._rx -= (ev.y-self._ly)*0.5
+        self._rx = max(-80, min(80, self._rx)); self._lx, self._ly = ev.x, ev.y; self._render()
+    def _sc(self, ev): self._cz -= ev.delta//30; self._cz = max(5, min(50, self._cz)); self._render()
+    def _su(self, ev): self._cz -= 1; self._cz = max(5, min(50, self._cz)); self._render()
+    def _sd(self, ev): self._cz += 1; self._cz = max(5, min(50, self._cz)); self._render()
+
+    def _proj(self, x, y, z):
+        ry, rx = math.radians(self._ry), math.radians(self._rx)
+        tx, ty, tz = x-self._cx, y-self._cy, z-self._cz
+        cr, sr = math.cos(ry), math.sin(ry); tx, tz = tx*cr-tz*sr, tx*sr+tz*cr
+        cr, sr = math.cos(rx), math.sin(rx); ty, tz = ty*cr-tz*sr, ty*sr+tz*cr
+        if tz < 0.1: tz = 0.1
+        sc = 400/tz; return tx*sc+self._cv.winfo_width()/2, -ty*sc+self._cv.winfo_height()/2
+
+    def _render(self):
+        self._cv.delete("all")
+        for o in sorted(self._objs, key=lambda o: (o["x"]-self._cx)**2+(o["y"]-self._cy)**2+(o["z"]-self._cz)**2, reverse=True):
+            x, y, z, w, h, d, c = o["x"],o["y"],o["z"],o["w"],o["h"],o["d"],o["c"]
+            pts = [self._proj(x+dx,y+dy,z+dz) for dx in (-w/2,w/2) for dy in (-h/2,h/2) for dz in (-d/2,d/2)]
+            self._cv.create_polygon(pts[0][0],pts[0][1],pts[1][0],pts[1][1],pts[3][0],pts[3][1],pts[2][0],pts[2][1], fill=c, outline="#000")
+            self._cv.create_polygon(pts[2][0],pts[2][1],pts[3][0],pts[3][1],pts[7][0],pts[7][1],pts[6][0],pts[6][1],
+                                   fill=self._lt(c,30), outline="#000")
+            self._cv.create_polygon(pts[1][0],pts[1][1],pts[3][0],pts[3][1],pts[7][0],pts[7][1],pts[5][0],pts[5][1],
+                                   fill=self._dk(c,30), outline="#000")
+
+    def _lt(self, c, a):
+        try:
+            r,g,b=int(c[1:3],16),int(c[3:5],16),int(c[5:7],16)
+            return f"#{min(255,r+a):02x}{min(255,g+a):02x}{min(255,b+a):02x}"
+        except: return c
+    def _dk(self, c, a):
+        try:
+            r,g,b=int(c[1:3],16),int(c[3:5],16),int(c[5:7],16)
+            return f"#{max(0,r-a):02x}{max(0,g-a):02x}{max(0,b-a):02x}"
+        except: return c
+
+
+class Print3DApp(OSWindow):
+    """3D Print Studio — STL export."""
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "🖨 Print Studio", 700, 550)
+        self._mdls: List[Dict] = [{"type":"cube","size":20,"rot":0}]
+        self._sel = 0; self._build(); self._refresh()
+
+    def _build(self):
+        T = self._theme.get
+        top = tk.Frame(self.body, bg=T("win_body")); top.pack(fill=tk.X, padx=8, pady=8)
+        for t,c in [("➕ Cube", self._add),("🗑 Remove", self._rm),
+                    ("📏 +", self._sup),("📏 -", self._sdn),("🔄 Rotate", self._rot)]:
+            tk.Button(top, text=t, command=c, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("Segoe UI", 9), relief="flat", bd=0, padx=8, pady=4,
+                     cursor="hand2").pack(side=tk.LEFT, padx=2)
+        main = tk.Frame(self.body, bg=T("win_body")); main.pack(fill=tk.BOTH, expand=True, padx=8)
+        lf = tk.Frame(main, bg=T("win_body"), width=180); lf.pack(side=tk.LEFT, fill=tk.Y, padx=(0,8))
+        lf.pack_propagate(False)
+        self._lb = tk.Listbox(lf, bg=T("entry_bg"), fg=T("entry_fg"),
+                             selectbackground=T("entry_select"), font=("Segoe UI", 10),
+                             relief="flat", bd=4); self._lb.pack(fill=tk.BOTH, expand=True)
+        self._lb.bind("<<ListboxSelect>>", self._ons)
+        pf = tk.Frame(main, bg=T("entry_bg"), relief="flat", bd=4)
+        pf.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._pv = tk.Canvas(pf, bg="#0a0a14", highlightthickness=0)
+        self._pv.pack(fill=tk.BOTH, expand=True)
+        bot = tk.Frame(self.body, bg=T("win_body")); bot.pack(fill=tk.X, padx=8, pady=(0,8))
+        tk.Button(bot, text="🖨 Export STL", command=self._exp, bg=T("btn_primary"),
+                 fg="white", font=("Segoe UI", 11, "bold"), relief="flat", bd=0,
+                 padx=20, pady=8, cursor="hand2").pack(side=tk.RIGHT)
+
+    def _add(self): self._mdls.append({"type":"cube","size":20,"rot":0}); self._refresh()
+    def _rm(self):
+        if self._sel is not None and 0<=self._sel<len(self._mdls):
+            del self._mdls[self._sel]; self._sel = None; self._refresh()
+    def _sup(self):
+        if self._sel is not None: self._mdls[self._sel]["size"]*=1.2; self._refresh()
+    def _sdn(self):
+        if self._sel is not None: self._mdls[self._sel]["size"]*=0.8; self._refresh()
+    def _rot(self):
+        if self._sel is not None: self._mdls[self._sel]["rot"]+=45; self._refresh()
+    def _ons(self, ev):
+        s = self._lb.curselection()
+        if s: self._sel = s[0]
+        else: self._sel = None
+    def _refresh(self):
+        self._lb.delete(0, tk.END)
+        for i,m in enumerate(self._mdls):
+            mk = "→ " if i==self._sel else "  "
+            self._lb.insert(tk.END, f"{mk}{m['type']} s={m['size']:.1f} r={m['rot']}°")
+        self._pv.delete("all")
+        cw = self._pv.winfo_width() or 200; ch = self._pv.winfo_height() or 200
+        cx, cy = cw//2, ch//2; sp = 30
+        sx = cx - (len(self._mdls)-1)*sp/2
+        for i,m in enumerate(self._mdls):
+            x = sx + i*sp; s = m["size"]; h = s/2
+            pts = [(x-h,cy-h*0.5),(x+h,cy-h*0.5),(x+h*0.7,cy+h*0.5),(x-h*0.7,cy+h*0.5)]
+            o = "#5b6cf0" if i==self._sel else "#888"
+            f = "#5b6cf033" if i==self._sel else "#ffffff15"
+            self._pv.create_polygon(pts, fill=f, outline=o, width=2)
+            self._pv.create_text(x, cy+h*0.7+15, text=f"{s:.0f}mm", fill="#aaa", font=("Segoe UI", 8))
+
+    def _exp(self):
+        p = filedialog.asksaveasfilename(defaultextension=".stl",
+                                        filetypes=[("STL","*.stl"),("All","*.*")])
+        if not p: return
+        try:
+            with open(p, "w") as f:
+                f.write("solid bekOS_Model\n")
+                for m in self._mdls:
+                    s = m["size"]/2
+                    v = [(-s,-s,-s),(s,-s,-s),(s,s,-s),(-s,s,-s),
+                         (-s,-s,s),(s,-s,s),(s,s,s),(-s,s,s)]
+                    fa = [(0,1,2),(0,2,3),(4,6,5),(4,7,6),(0,4,5),(0,5,1),
+                          (3,2,6),(3,6,7),(0,3,7),(0,7,4),(1,5,6),(1,6,2)]
+                    for fc in fa:
+                        p1,p2,p3 = v[fc[0]],v[fc[1]],v[fc[2]]
+                        ux,uy,uz = p2[0]-p1[0],p2[1]-p1[1],p2[2]-p1[2]
+                        vx,vy,vz = p3[0]-p1[0],p3[1]-p1[1],p3[2]-p1[2]
+                        nx,ny,nz = uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx
+                        nm = math.sqrt(nx*nx+ny*ny+nz*nz) or 1
+                        nx,ny,nz = nx/nm,ny/nm,nz/nm
+                        f.write(f"  facet normal {nx:.6f} {ny:.6f} {nz:.6f}\n    outer loop\n")
+                        f.write(f"      vertex {p1[0]:.6f} {p1[1]:.6f} {p1[2]:.6f}\n")
+                        f.write(f"      vertex {p2[0]:.6f} {p2[1]:.6f} {p2[2]:.6f}\n")
+                        f.write(f"      vertex {p3[0]:.6f} {p3[1]:.6f} {p3[2]:.6f}\n")
+                        f.write("    endloop\n  endfacet\n")
+                f.write("endsolid bekOS_Model\n")
+            messagebox.showinfo("Exported", f"STL saved:\n{p}\n\nReady for 3D printing!")
+        except IOError as e: messagebox.showerror("Error", f"Cannot export: {e}")
+
+
+class SnakeGameApp(OSWindow):
+    GRID, CELL = 20, 22
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "🐍 Snake Game", self.GRID*self.CELL+12, self.GRID*self.CELL+80, resizable=False)
+        self._run=False; self._psd=False; self._sn=[(10,10),(10,9),(10,8)]
+        self._d=(0,1); self._nd=(0,1); self._fd=None
+        self._sc=0; self._hi=self._bekos.storage.get("snake_high",0)
+        self._sp=100; self._aid=None; self._build(); self._spf(); self._draw()
+    def _build(self):
+        T = self._theme.get
+        top = tk.Frame(self.body, bg=T("win_body")); top.pack(fill=tk.X, padx=6, pady=6)
+        self._sl = tk.Label(top, text=f"Score: 0  High: {self._hi}", bg=T("win_body"),
+                           fg=T("win_body_fg"), font=("Consolas", 11, "bold")); self._sl.pack(side=tk.LEFT)
+        self._cv = tk.Canvas(self.body, width=self.GRID*self.CELL, height=self.GRID*self.CELL,
+                            bg="#0a0e14", highlightthickness=0); self._cv.pack(padx=6, pady=(0,6))
+        cl = tk.Frame(self.body, bg=T("win_body")); cl.pack(fill=tk.X, padx=6, pady=4)
+        for t,c in [("▶ New",self._nw),("⏸ Pause",self._ps)]:
+            tk.Button(cl, text=t, command=c, bg=T("btn_success") if "New" in t else T("btn_warning"),
+                     fg="white", font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=12, pady=4,
+                     cursor="hand2").pack(side=tk.LEFT, padx=3)
+        for k,d in [("<Up>",(-1,0)),("<Down>",(1,0)),("<Left>",(0,-1)),("<Right>",(0,1)),
+                    ("<w>",(-1,0)),("<s>",(1,0)),("<a>",(0,-1)),("<d>",(0,1))]:
+            self.frame.bind(k, lambda e, d=d: self._qd(d))
+        self.frame.bind("<space>", lambda e: self._nw()); self.frame.focus_set()
+    def _qd(self, d):
+        if d != (-self._d[0], -self._d[1]): self._nd = d
+    def _nw(self):
+        if self._aid: self.frame.after_cancel(self._aid); self._aid = None
+        self._sn=[(10,10),(10,9),(10,8)]; self._d=(0,1); self._nd=(0,1)
+        self._sc=0; self._sp=100; self._psd=False; self._spf(); self._run=True
+        self._sl.config(text=f"Score: 0  High: {self._hi}")
+        self._cv.delete("pause"); self._draw(); self._loop()
+    def _ps(self):
+        if not self._run: return; self._psd = not self._psd
+        if self._psd:
+            if self._aid: self.frame.after_cancel(self._aid); self._aid = None
+            cw,ch = self.GRID*self.CELL//2, self.GRID*self.CELL//2
+            self._cv.create_text(cw,ch,text="PAUSED",fill="#fff",font=("Consolas",18,"bold"),tags="pause")
+        else: self._cv.delete("pause"); self._loop()
+    def _spf(self):
+        while True:
+            p = (random.randint(0,self.GRID-1), random.randint(0,self.GRID-1))
+            if p not in self._sn: self._fd = p; break
+    def _loop(self):
+        if not self._run or self._psd: return
+        self._d=self._nd; h=self._sn[0]; nh=(h[0]+self._d[0], h[1]+self._d[1])
+        if nh[0]<0 or nh[0]>=self.GRID or nh[1]<0 or nh[1]>=self.GRID or nh in self._sn:
+            self._ov(); return
+        self._sn.insert(0, nh)
+        if nh == self._fd: self._sc+=10; self._sp=max(50,self._sp-1); self._spf()
+        else: self._sn.pop()
+        self._draw(); self._aid = self.frame.after(self._sp, self._loop)
+    def _draw(self):
+        self._cv.delete("all"); cs=self.CELL
+        for r in range(self.GRID):
+            for c in range(self.GRID):
+                self._cv.create_rectangle(c*cs,r*cs,(c+1)*cs,(r+1)*cs,fill="#0a0e14",outline="#1a1f2e")
+        for i,(r,c) in enumerate(self._sn):
+            x1,y1=c*cs+2,r*cs+2
+            clr="#58a6ff" if i==0 else ("#3fb950" if i%2==0 else "#2ea043")
+            self._cv.create_rectangle(x1,y1,x1+cs-4,y1+cs-4,fill=clr,outline="")
+        if self._fd:
+            fr,fc=self._fd; cx,cy=fc*cs+cs//2,fr*cs+cs//2; r=cs//2-3
+            self._cv.create_oval(cx-r,cy-r,cx+r,cy+r,fill="#f85149",outline="")
+    def _ov(self):
+        self._run=False; self._aid=None
+        if self._sc>self._hi: self._hi=self._sc; self._bekos.storage.set("snake_high",self._hi)
+        self._sl.config(text=f"Score: {self._sc}  High: {self._hi}")
+        cw,ch=self.GRID*self.CELL//2,self.GRID*self.CELL//2
+        self._cv.create_rectangle(cw-70,ch-22,cw+70,ch+22,fill="#0a0e14",outline="#58a6ff",width=2)
+        self._cv.create_text(cw,ch,text="GAME OVER",fill="#f85149",font=("Consolas",14,"bold"))
+    def on_close(self) -> bool:
+        self._run=False
+        if self._aid: self.frame.after_cancel(self._aid)
+        return True
+
+
+WALL_COLORS = {"Midnight":"#1a1a2e","Ocean":"#0a1628","Forest":"#0a1a0e",
+              "Sunset":"#2d0a14","Slate":"#2d2d3a","White":"#f0f2f5",
+              "Teal":"#0a2a2a","Purple":"#1a0a2e"}
+
+class SettingsApp(OSWindow):
+    def __init__(self, bekos: "BekOS"):
+        super().__init__(bekos, "⚙ Settings", 480, 440, resizable=False); self._build()
+    def _build(self):
+        T = self._theme.get; bd = self.body
+        tk.Label(bd, text="⚙ Settings", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("Segoe UI", 18, "bold")).pack(pady=12)
+        tk.Label(bd, text="Theme", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(8,0))
+        self._tb = tk.Button(bd, text="", command=self._tg, bg=T("btn_bg"), fg=T("btn_fg"),
+                            font=("Segoe UI", 10), relief="flat", bd=0, padx=20, pady=8, cursor="hand2")
+        self._tb.pack(pady=6)
+        tk.Frame(bd, bg=T("separator"), height=1).pack(fill=tk.X, padx=20, pady=4)
+        tk.Label(bd, text="Wallpaper Color", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(8,0))
+        wf = tk.Frame(bd, bg=T("win_body")); wf.pack(fill=tk.X, padx=20, pady=4)
+        row = None
+        for i,(nm,cl) in enumerate(WALL_COLORS.items()):
+            if i%4==0: row = tk.Frame(wf, bg=T("win_body")); row.pack(fill=tk.X, pady=2)
+            tk.Button(row, text="", bg=cl, width=4, height=2, relief="flat", bd=1,
+                     cursor="hand2", command=lambda c=cl: self._sc(c)).pack(side=tk.LEFT, padx=2)
+        tk.Label(bd, text="Wallpaper Image", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(8,0))
+        imf = tk.Frame(bd, bg=T("win_body")); imf.pack(fill=tk.X, padx=20, pady=4)
+        tk.Button(imf, text="📁 Choose...", command=self._ci, bg=T("btn_bg"), fg=T("btn_fg"),
+                 font=("Segoe UI", 10), relief="flat", bd=0, padx=14, pady=6, cursor="hand2").pack(side=tk.LEFT)
+        tk.Button(imf, text="🗑 Remove", command=self._ri, bg=T("btn_danger"), fg="white",
+                 font=("Segoe UI", 9), relief="flat", bd=0, padx=10, pady=6, cursor="hand2").pack(side=tk.LEFT, padx=6)
+        tk.Frame(bd, bg=T("separator"), height=1).pack(fill=tk.X, padx=20, pady=4)
+        tk.Label(bd, text="System Info", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=20, pady=(8,0))
+        self._il = tk.Label(bd, text="", bg=T("win_body"), fg=T("win_body_fg"),
+                           font=("Consolas", 9), justify=tk.LEFT)
+        self._il.pack(anchor="w", padx=20, pady=4)
+        tk.Button(bd, text="🔄 Refresh", command=self._rf, bg=T("btn_bg"), fg=T("btn_fg"),
+                 font=("Segoe UI", 9), relief="flat", bd=0, padx=14, pady=6, cursor="hand2").pack(pady=8)
+        self._ub(); self._rf()
+    def _tg(self):
+        self._bekos.theme.toggle(); self._bekos.refresh_theme(); self._ub(); self._rf()
+    def _ub(self):
+        self._tb.config(text=f"Switch to {'Light' if self._bekos.theme.name=='dark' else 'Dark'} Mode")
+    def _sc(self, c):
+        self._bekos.set_wp("color", color=c)
+        self._bekos.storage.set("wallpaper_type","color"); self._bekos.storage.set("wallpaper_color",c)
+    def _ci(self):
+        p = filedialog.askopenfilename(title="Choose Wallpaper",
+                                      filetypes=[("Images","*.png *.jpg *.jpeg"),("All","*.*")])
+        if p: self._bekos.set_wp("image",image_path=p)
+    def _ri(self):
+        self._bekos.set_wp("color", color=self._bekos.storage.get("wallpaper_color","#1a1a2e"))
+        self._bekos.storage.set("wallpaper_type","color"); self._bekos.storage.set("wallpaper_image","")
+    def _rf(self):
+        wt = self._bekos.storage.get("wallpaper_type","color")
+        wi = self._bekos.storage.get("wallpaper_image","")
+        self._il.config(text=f"bekOS v14.0 CREATE\nTheme: {self._bekos.theme.name}\n"
+                        f"Wallpaper: {wt}\nImage: {Path(wi).name if wi else 'None'}\n"
+                        f"Windows: {len(self._bekos.wm.all_windows)}\n"
+                        f"Files: {len(self._bekos.vfs.all_files())}")
+    def apply_theme(self): super().apply_theme(); self._ub(); self._rf()
+
+
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║                      BOOT SCREEN + MAIN OS                                 ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+class BootScreen:
+    def __init__(self, root, od):
+        self._rt=root; self._od=od; self._p=0; self._b()
+    def _b(self):
+        self._fr=tk.Frame(self._rt, bg="#1a1a2e"); self._fr.place(relwidth=1, relheight=1)
+        tk.Label(self._fr, text="bekOS", bg="#1a1a2e", fg="#5b6cf0",
+                font=("Segoe UI", 56, "bold")).pack(expand=True, pady=(40,0))
+        tk.Label(self._fr, text="v14.0 CREATOR", bg="#1a1a2e", fg="#c8ccd4",
+                font=("Segoe UI", 12)).pack()
+        self._cv=tk.Canvas(self._fr, width=340, height=6, bg="#2a2b4a", highlightthickness=0)
+        self._cv.pack(pady=18)
+        self._lb=tk.Label(self._fr, text="Loading creator tools...", bg="#1a1a2e",
+                         fg="#888a9a", font=("Segoe UI", 9)); self._lb.pack(); self._a()
+    def _a(self):
+        for t,m in [(25,"Loading kernel..."),(50,"Mounting filesystem..."),
+                    (75,"Starting creative engine..."),(100,"Welcome to bekOS CREATE!")]:
+            if self._p < t: self._p = t; w=int(340*t/100); self._cv.delete("all"); self._cv.create_rectangle(0,0,w,6,fill="#5b6cf0",outline=""); self._lb.config(text=m); break
+        if self._p>=100: self._rt.after(300, self._f)
+        else: self._rt.after(random.randint(100,250), self._a)
+    def _f(self): self._fr.destroy(); self._od()
+
+
+class BekOS:
+    """bekOS CREATE — Professional Creator Operating System."""
+    def __init__(self):
+        self.root = tk.Tk(); self.root.title("bekOS v14.0 CREATE")
+        self.root.geometry("1150x720"); self.root.minsize(850, 520)
+        self.storage = Storage("bekos_data.json"); self.theme = Theme(self.storage)
+        self.vfs = VirtualFS(self.storage); self.wm = WindowManager()
+        self.desktop = None; self.taskbar = None; self.menu = None
+        self._ctx = None; self._icons: List[DesktopIcon] = []
+        self._wpt = self.storage.get("wallpaper_type","color")
+        self._wpc = self.storage.get("wallpaper_color","#1a1a2e")
+        self._wpi = self.storage.get("wallpaper_image","")
+        self._fs = self.storage.get("fullscreen", True)
+        self._bgcv = None; self._bgph = None
+        self._apps = {
+            "wordstudio": lambda: WordStudioApp(self),
+            "gamestudio": lambda: GameStudioApp(self),
+            "creator": lambda: Creator3DApp(self),
+            "print3d": lambda: Print3DApp(self),
+            "notepad": lambda: NotepadApp(self),
+            "files": lambda: FileManagerApp(self),
+            "browser": lambda: BrowserApp(self),
+            "snake": lambda: SnakeGameApp(self),
+            "settings": lambda: SettingsApp(self),
+        }
+        self.root.protocol("WM_DELETE_WINDOW", self._ex)
+        if self._fs: self.root.attributes("-fullscreen", True)
+        self.root.bind("<F11>", lambda e: self._tfs()); self.root.bind("<Escape>", lambda e: self._efs())
+        BootScreen(self.root, self._init)
+
+    def _init(self):
+        self.desktop = tk.Frame(self.root, bg=self._wpc)
+        self.desktop.place(x=0, y=0, relwidth=1, relheight=1); self._awp()
+        icons = [("📄","Word Studio","wordstudio",25,25),("🎮","Game Studio","gamestudio",25,120),
+                ("🧊","3D Creator","creator",25,215),("🖨","Print Studio","print3d",25,310),
+                ("📝","Notepad","notepad",25,405),("📁","File Manager","files",150,25),
+                ("🌐","Browser","browser",150,120),("🐍","Snake","snake",150,215),
+                ("⚙","Settings","settings",150,310)]
+        for e,l,a,x,y in icons: self._icons.append(DesktopIcon(self,e,l,a,x,y))
+        self.taskbar = Taskbar(self); self.menu = StartMenu(self)
+        self._ctx = DesktopContextMenu(self)
+        self.desktop.bind("<Button-3>", lambda e: self._ctx.show(e))
+
+    def _awp(self):
+        if not self.desktop: return
+        if self._bgcv:
+            try: self._bgcv.destroy()
+            except: pass; self._bgcv = None
+        if self._wpt == "image" and self._wpi and HAS_PIL:
+            try:
+                img = Image.open(self._wpi)
+                self._bgcv = tk.Canvas(self.desktop, highlightthickness=0, bd=0)
+                self._bgcv.place(relwidth=1, relheight=1); self._bgcv.lower()
+                def _rs(ev=None):
+                    if not self._bgcv: return
+                    w = ev.width if ev else self.desktop.winfo_width()
+                    h = ev.height if ev else self.desktop.winfo_height()
+                    if w<10 or h<10: return
+                    try:
+                        iw,ih=img.size; sc=max(w/iw,h/ih); nw,nh=int(iw*sc),int(ih*sc)
+                        rs=img.resize((nw,nh),Image.LANCZOS)
+                        l,t=(nw-w)//2,(nh-h)//2; cr=rs.crop((l,t,l+w,t+h))
+                        self._bgph=ImageTk.PhotoImage(cr)
+                        self._bgcv.delete("all")
+                        self._bgcv.create_image(0,0,image=self._bgph,anchor="nw")
+                    except: pass
+                self._bgcv.bind("<Configure>", _rs); _rs(); return
+            except: pass
+        self.desktop.config(bg=self._wpc)
+
+    def set_wp(self, wp_type: str, color: str = None, image_path: str = None):
+        self._wpt = wp_type
+        if color: self._wpc = color
+        if image_path: self._wpi = image_path
+        self._awp()
+
+    def _tfs(self): self._fs = not self._fs; self.root.attributes("-fullscreen", self._fs); self.storage.set("fullscreen", self._fs)
+    def _efs(self):
+        if self._fs: self._fs=False; self.root.attributes("-fullscreen", False); self.storage.set("fullscreen", False)
+
+    def launch(self, aid: str):
+        if aid in self._apps:
+            try: self._apps[aid]()
+            except Exception as e: messagebox.showerror("Error", f"Cannot open {aid}:\n{e}")
+
+    def toggle_menu(self):
+        if self.menu: self.menu.toggle()
+    def deselect(self):
+        for ic in self._icons: ic.deselect()
+    def refresh_theme(self):
+        if self.desktop and self._wpt == "color": self.desktop.config(bg=self._wpc)
+        if self.taskbar: self.taskbar.apply_theme()
+        for ic in self._icons: ic.apply_theme()
+        for w in self.wm.all_windows:
+            try: w.apply_theme()
+            except: pass
+
+    def _ex(self):
+        if messagebox.askyesno("Shut Down", "Exit bekOS CREATE?"):
+            self.storage._write()
+            if self.taskbar: self.taskbar.destroy()
+            self.root.destroy()
+    shutdown = _ex
+
+    def run(self): self.root.mainloop()
+
+
+if __name__ == "__main__":
+    print("bekOS v14.0 CREATE — Starting...")
+    random.seed(); BekOS().run()

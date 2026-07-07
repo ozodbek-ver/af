@@ -1,0 +1,3327 @@
+#!/usr/bin/env python3
+"""
+╔══════════════════════════════════════════════════════════════════════════════╗
+║              BEK OS v21.0 — NEBULA EDITION (PREMIUM REDESIGN)               ║
+║    MODERN UI | GLASSMORPHISM | NEON ACCENTS | SMOOTH ANIMATIONS            ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+RUN: python bekos.py
+"""
+
+import tkinter as tk
+from tkinter import messagebox, simpledialog, filedialog, colorchooser
+import json, math, random, sys, os, subprocess, tempfile, webbrowser, time
+from datetime import datetime
+from pathlib import Path
+
+HAS_PIL = False
+HAS_WEB = False
+try:
+    from PIL import Image, ImageTk, ImageGrab, ImageFilter, ImageDraw
+    HAS_PIL = True
+except ImportError:
+    pass
+try:
+    from tkinterweb import HtmlFrame
+    HAS_WEB = True
+except ImportError:
+    pass
+
+
+# ═══════════════════════════════════════════════════════════════════
+# STORAGE
+# ═══════════════════════════════════════════════════════════════════
+
+class Storage:
+    def __init__(self, path="bekos_data.json"):
+        self._path = Path(path)
+        self.data = self._load()
+
+    def _load(self):
+        if self._path.exists():
+            try:
+                with open(self._path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except: pass
+        return {
+            "theme": "dark", "wallpaper_type": "gradient",
+            "wallpaper_color": "#0a0a1a", "wallpaper_image": "",
+            "fullscreen": True, "snake_high": 0, "maze_best": 999,
+            "chess_wins": 0, "notes": "", "volume": 70,
+            "brightness": 80, "wifi": True, "show_desktop_clock": True,
+            "clock_format": "24h", "icon_positions": {},
+            "accent_color": "#6c5ce7", "blur_enabled": True,
+            "animations_enabled": True,
+            "files": {"Documents": {"welcome.txt": "Welcome to bekOS Nebula Edition!"},
+                      "Projects": {}, "Downloads": {}},
+        }
+
+    def get(self, key, default=None):
+        keys = key.split(".")
+        val = self.data
+        for k in keys:
+            if isinstance(val, dict): val = val.get(k, default)
+            else: return default
+        return val
+
+    def set(self, key, value, save=True):
+        keys = key.split(".")
+        d = self.data
+        for k in keys[:-1]:
+            if k not in d or not isinstance(d[k], dict): d[k] = {}
+            d = d[k]
+        d[keys[-1]] = value
+        if save: self._write()
+
+    def _write(self):
+        try:
+            with open(self._path, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=2)
+        except: pass
+
+    def get_fs(self): return self.data.get("files", {})
+    def set_fs(self, fs): self.data["files"] = fs; self._write()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# VIRTUAL FS
+# ═══════════════════════════════════════════════════════════════════
+
+class VirtualFS:
+    def __init__(self, storage):
+        self._storage = storage; self._tree = storage.get_fs()
+        for d in ["Documents","Projects","Downloads"]:
+            if d not in self._tree: self._tree[d] = {}
+        self._save()
+
+    def _save(self): self._storage.set_fs(self._tree)
+    def _node(self, path):
+        if not path or path=="/": return self._tree
+        parts=[p for p in path.strip("/").split("/") if p]; cur=self._tree
+        for p in parts:
+            if p not in cur or not isinstance(cur[p],dict): return None
+            cur=cur[p]
+        return cur
+    def _parent(self, path):
+        parts=[p for p in path.strip("/").split("/") if p]
+        if not parts: return None,""
+        name=parts[-1]
+        if len(parts)==1: return self._tree,name
+        return self._node("/"+"/".join(parts[:-1])),name
+    def list_types(self, path="/"):
+        n=self._node(path)
+        if not isinstance(n,dict): return []
+        return sorted((k,isinstance(v,dict)) for k,v in n.items())
+    def is_dir(self, path): return isinstance(self._node(path),dict)
+    def is_file(self, path):
+        p,n=self._parent(path)
+        return isinstance(p,dict) and n in p and isinstance(p[n],str)
+    def read(self, path):
+        p,n=self._parent(path)
+        if isinstance(p,dict) and n in p and isinstance(p[n],str): return p[n]
+        return None
+    def write(self, path, content):
+        p,n=self._parent(path)
+        if isinstance(p,dict) and n in p and isinstance(p[n],str): p[n]=content; self._save(); return True
+        return False
+    def create_file(self, parent_path, name, content=""):
+        if not name or "/" in name: return False
+        p=self._node(parent_path)
+        if isinstance(p,dict) and name not in p: p[name]=content; self._save(); return True
+        return False
+    def mkdir(self, parent_path, name):
+        if not name or "/" in name: return False
+        p=self._node(parent_path)
+        if isinstance(p,dict) and name not in p: p[name]={}; self._save(); return True
+        return False
+    def delete(self, path):
+        p,n=self._parent(path)
+        if isinstance(p,dict) and n in p:
+            if isinstance(p[n],dict) and p[n]: return False
+            del p[n]; self._save(); return True
+        return False
+    def all_files(self):
+        r=[]
+        def walk(d,prefix=""):
+            for k,v in sorted(d.items()):
+                fp=f"{prefix}/{k}" if prefix else f"/{k}"
+                if isinstance(v,str): r.append(fp)
+                elif isinstance(v,dict): walk(v,fp)
+        walk(self._tree); return r
+
+
+# ═══════════════════════════════════════════════════════════════════
+# PREMIUM THEME SYSTEM
+# ═══════════════════════════════════════════════════════════════════
+
+class Theme:
+    SCHEMES = {
+        "dark": {
+            "desktop": "#0a0a1a", "taskbar_bg": "#12122a",
+            "taskbar_fg": "#e0e0f0", "taskbar_border": "#1a1a3a",
+            "taskbar_glass": "#151530", "start_bg": "#6c5ce7",
+            "start_fg": "#ffffff", "menu_bg": "#16162e",
+            "menu_header": "#6c5ce7", "menu_item_bg": "#16162e",
+            "menu_item_fg": "#d0d0e8", "menu_item_hover": "#252545",
+            "menu_border": "#252545", "win_border": "#1a1a3a",
+            "win_border_active": "#6c5ce7", "win_title_bg": "#14142a",
+            "win_title_fg": "#e8e8f8", "win_title_dim": "#8888aa",
+            "win_body": "#0f0f24", "win_body_fg": "#e0e0f0",
+            "btn_bg": "#1e1e3a", "btn_fg": "#d0d0e8",
+            "btn_hover": "#2a2a4e", "btn_primary": "#6c5ce7",
+            "btn_success": "#00d68f", "btn_danger": "#ff6b6b",
+            "btn_warning": "#ffa94d", "entry_bg": "#0a0a1e",
+            "entry_fg": "#e0e0f0", "entry_select": "#6c5ce7",
+            "separator": "#1a1a3a", "icon_fg": "#c0c0e0",
+            "task_btn_bg": "#1e1e3a", "task_btn_fg": "#c0c0e0",
+            "task_btn_active": "#6c5ce7", "close_btn": "#ff5f57",
+            "min_btn": "#febc2e", "max_btn": "#00d68f",
+            "selection_bg": "#6c5ce7", "selection_fg": "#ffffff",
+            "glow_color": "#6c5ce7", "shadow_color": "#00000040",
+            "sidebar_bg": "#111128", "sidebar_fg": "#a0a0c8",
+            "accent": "#6c5ce7", "accent_secondary": "#a78bfa",
+        },
+        "light": {
+            "desktop": "#f0f2f8", "taskbar_bg": "#ffffff",
+            "taskbar_fg": "#1a1a2e", "taskbar_border": "#e0e4f0",
+            "taskbar_glass": "#fafafa", "start_bg": "#6c5ce7",
+            "start_fg": "#ffffff", "menu_bg": "#ffffff",
+            "menu_header": "#6c5ce7", "menu_item_bg": "#ffffff",
+            "menu_item_fg": "#1a1a2e", "menu_item_hover": "#f0f2f8",
+            "menu_border": "#e0e4f0", "win_border": "#e0e4f0",
+            "win_border_active": "#6c5ce7", "win_title_bg": "#f8f9fc",
+            "win_title_fg": "#1a1a2e", "win_title_dim": "#8a8ca0",
+            "win_body": "#ffffff", "win_body_fg": "#1a1a2e",
+            "btn_bg": "#f0f2f8", "btn_fg": "#1a1a2e",
+            "btn_hover": "#e0e4f0", "btn_primary": "#6c5ce7",
+            "btn_success": "#00d68f", "btn_danger": "#ff6b6b",
+            "btn_warning": "#ffa94d", "entry_bg": "#ffffff",
+            "entry_fg": "#1a1a2e", "entry_select": "#6c5ce7",
+            "separator": "#e0e4f0", "icon_fg": "#1a1a2e",
+            "task_btn_bg": "#f0f2f8", "task_btn_fg": "#1a1a2e",
+            "task_btn_active": "#6c5ce7", "close_btn": "#ff5f57",
+            "min_btn": "#febc2e", "max_btn": "#00d68f",
+            "selection_bg": "#6c5ce7", "selection_fg": "#ffffff",
+            "glow_color": "#6c5ce7", "shadow_color": "#00000020",
+            "sidebar_bg": "#f0f2f8", "sidebar_fg": "#4a4a5e",
+            "accent": "#6c5ce7", "accent_secondary": "#a78bfa",
+        },
+    }
+    
+    def __init__(self, storage):
+        self._storage = storage
+        self._current = storage.get("theme", "dark")
+        self._accent = storage.get("accent_color", "#6c5ce7")
+    
+    def get(self, key, fallback="#000"):
+        color = self.SCHEMES.get(self._current, {}).get(key, fallback)
+        # Override with accent color where applicable
+        if key in ["start_bg", "win_border_active", "btn_primary", 
+                    "entry_select", "task_btn_active", "selection_bg",
+                    "glow_color", "menu_header", "accent"]:
+            return self._accent
+        if key == "accent_secondary":
+            return self._lighten_color(self._accent, 0.3)
+        return color
+    
+    def _lighten_color(self, hex_color, factor):
+        try:
+            hex_color = hex_color.lstrip('#')
+            r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+            r = min(255, int(r + (255 - r) * factor))
+            g = min(255, int(g + (255 - g) * factor))
+            b = min(255, int(b + (255 - b) * factor))
+            return f"#{r:02x}{g:02x}{b:02x}"
+        except:
+            return "#a78bfa"
+    
+    @property
+    def name(self): 
+        return "Nebula Dark" if self._current == "dark" else "Aurora Light"
+    
+    @property
+    def accent_color(self):
+        return self._accent
+    
+    def set_accent(self, color):
+        self._accent = color
+        self._storage.set("accent_color", color)
+    
+    def toggle(self):
+        self._current = "light" if self._current == "dark" else "dark"
+        self._storage.set("theme", self._current)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ANIMATION ENGINE
+# ═══════════════════════════════════════════════════════════════════
+
+class Animator:
+    @staticmethod
+    def fade_in(widget, duration=200, steps=15):
+        """Fade in animation for any widget"""
+        delay = duration // steps
+        for i in range(steps + 1):
+            alpha = i / steps
+            widget.after(i * delay, lambda a=alpha: Animator._set_opacity(widget, a))
+    
+    @staticmethod
+    def fade_out(widget, duration=150, steps=10, callback=None):
+        """Fade out animation"""
+        delay = duration // steps
+        def fade_step(i):
+            if i <= steps:
+                alpha = 1 - (i / steps)
+                Animator._set_opacity(widget, alpha)
+                widget.after(delay, lambda: fade_step(i + 1))
+            elif callback:
+                callback()
+        fade_step(0)
+    
+    @staticmethod
+    def slide_in(widget, direction='up', duration=250, steps=20):
+        """Slide in animation"""
+        delay = duration // steps
+        original_place = widget.place_info()
+        if not original_place:
+            return
+        
+        x = int(original_place.get('x', 0))
+        y = int(original_place.get('y', 0))
+        w = int(original_place.get('width', 100))
+        h = int(original_place.get('height', 100))
+        
+        for i in range(steps + 1):
+            progress = i / steps
+            if direction == 'up':
+                ny = y - int(h * (1 - progress))
+                widget.after(i * delay, lambda p=progress, nx=x, hh=h, yy=y: 
+                           widget.place(y=yy - int(hh * (1 - p))))
+            elif direction == 'down':
+                widget.after(i * delay, lambda p=progress, nx=x, hh=h, yy=y: 
+                           widget.place(y=yy + int(hh * (1 - p))))
+            elif direction == 'left':
+                widget.after(i * delay, lambda p=progress, nx=x, ww=w, yy=y: 
+                           widget.place(x=nx - int(ww * (1 - p))))
+            elif direction == 'right':
+                widget.after(i * delay, lambda p=progress, nx=x, ww=w, yy=y: 
+                           widget.place(x=nx + int(ww * (1 - p))))
+    
+    @staticmethod
+    def pulse(widget, scale=1.05, duration=300, steps=15):
+        """Pulse/scale animation"""
+        original_font = None
+        try:
+            original_font = widget.cget('font')
+        except:
+            pass
+        
+        delay = duration // steps
+        for i in range(steps + 1):
+            progress = i / steps
+            if progress <= 0.5:
+                scale_factor = 1 + (scale - 1) * (progress * 2)
+            else:
+                scale_factor = scale - (scale - 1) * ((progress - 0.5) * 2)
+            
+            if original_font and isinstance(original_font, tuple):
+                font_name = original_font[0]
+                font_size = int(original_font[1] * scale_factor)
+                font_style = original_font[2:] if len(original_font) > 2 else ()
+                new_font = (font_name, font_size) + font_style
+                widget.after(i * delay, lambda f=new_font: widget.config(font=f))
+    
+    @staticmethod
+    def _set_opacity(widget, alpha):
+        """Simulate opacity by adjusting colors"""
+        try:
+            bg = widget.cget('bg')
+            if bg and bg.startswith('#'):
+                r, g, b = int(bg[1:3], 16), int(bg[3:5], 16), int(bg[5:7], 16)
+                r = int(r * alpha)
+                g = int(g * alpha)
+                b = int(b * alpha)
+                widget.config(bg=f'#{r:02x}{g:02x}{b:02x}')
+        except:
+            pass
+
+
+# ═══════════════════════════════════════════════════════════════════
+# WINDOW MANAGER
+# ═══════════════════════════════════════════════════════════════════
+
+class WindowManager:
+    def __init__(self): 
+        self._windows = []
+        self._active = None
+    
+    def register(self, w):
+        if w not in self._windows: 
+            self._windows.append(w)
+        self.focus(w)
+    
+    def unregister(self, w):
+        if w in self._windows: 
+            self._windows.remove(w)
+        if self._active is w:
+            self._active = self._windows[-1] if self._windows else None
+            if self._active: 
+                self._active._set_active()
+    
+    def focus(self, w):
+        if w in self._windows: 
+            self._windows.remove(w)
+            self._windows.append(w)
+        if self._active and self._active is not w: 
+            self._active._set_inactive()
+        self._active = w
+        w._set_active()
+        w.frame.lift()
+    
+    @property
+    def active(self): 
+        return self._active
+
+
+# ═══════════════════════════════════════════════════════════════════
+# PREMIUM OS WINDOW (GLASSMORPHISM + ROUNDED)
+# ═══════════════════════════════════════════════════════════════════
+
+class OSWindow:
+    _counter = 0
+    
+    def __init__(self, bekos, title, width=540, height=400, resizable=True):
+        OSWindow._counter += 1
+        self._bekos = bekos
+        self._theme = bekos.theme
+        self._resizable = resizable
+        self._minimized = False
+        self._maximized = False
+        self._saved = None
+        self._active = False
+        self._dx = self._dy = 0
+        self._sw = width
+        self._sh = height
+        self._sx = self._sy = 0
+        self._title = title
+        
+        dw = bekos.desktop.winfo_width() or 900
+        dh = bekos.desktop.winfo_height() or 600
+        x = max(40, (dw - width) // 2 + random.randint(-30, 30))
+        y = max(30, (dh - height) // 2 + random.randint(-15, 15))
+        
+        T = bekos.theme.get
+        
+        # Premium rounded window with shadow effect
+        self.frame = tk.Frame(
+            bekos.desktop, 
+            bg=T("win_body"),
+            highlightthickness=0,
+            bd=0
+        )
+        
+        # Create custom rounded border using canvas
+        self._border_canvas = tk.Canvas(
+            bekos.desktop,
+            bg=T("win_body"),
+            highlightthickness=0,
+            bd=0
+        )
+        
+        self.frame.place(x=x, y=y, width=width, height=height)
+        self._border_canvas.place(x=x-2, y=y-2, width=width+4, height=height+4)
+        self._draw_border()
+        
+        # Glass-morphism titlebar
+        self._bar = tk.Frame(self.frame, bg=T("win_title_bg"), height=40)
+        self._bar.pack(fill=tk.X, side=tk.TOP)
+        self._bar.pack_propagate(False)
+        
+        # Window icon
+        icon_frame = tk.Frame(self._bar, bg=T("win_title_bg"))
+        icon_frame.pack(side=tk.LEFT, padx=(14, 6), pady=8)
+        
+        # Premium window controls
+        ctrl = tk.Frame(self._bar, bg=T("win_title_bg"))
+        ctrl.pack(side=tk.RIGHT, padx=10, pady=10)
+        
+        for color_key, cmd in [
+            ("close_btn", self.close),
+            ("max_btn", self.toggle_max),
+            ("min_btn", self.minimize),
+        ]:
+            btn = tk.Canvas(ctrl, width=14, height=14, bg=T("win_title_bg"),
+                          highlightthickness=0, cursor="hand2")
+            btn.pack(side=tk.RIGHT, padx=4)
+            # Create premium circular buttons
+            btn.create_oval(1, 1, 13, 13, fill=T(color_key), outline="")
+            # Add inner glow effect
+            btn.create_oval(4, 4, 10, 10, fill=T(color_key), outline="")
+            btn.bind("<Button-1>", lambda e, c=cmd: c())
+            btn.bind("<Enter>", lambda e, b=btn, c=T(color_key): b.create_oval(1, 1, 13, 13, fill=c, outline="#ffffff30"))
+            btn.bind("<Leave>", lambda e, b=btn, c=T(color_key): b.create_oval(1, 1, 13, 13, fill=c, outline=""))
+        
+        # Title with premium font
+        self._title_lbl = tk.Label(
+            self._bar, 
+            text=title, 
+            bg=T("win_title_bg"),
+            fg=T("win_title_fg"), 
+            font=("SF Pro Display", 10, "bold"),
+            anchor="w"
+        )
+        self._title_lbl.pack(side=tk.LEFT, padx=(8, 0), fill=tk.X, expand=True)
+        
+        # Content area
+        self.body = tk.Frame(self.frame, bg=T("win_body"))
+        self.body.pack(fill=tk.BOTH, expand=True, padx=0, pady=0)
+        
+        # Resize grip (modern style)
+        if resizable:
+            self._grip = tk.Label(
+                self.frame, 
+                text="◢", 
+                bg=T("win_body"),
+                fg=T("win_title_dim"), 
+                font=("SF Pro Display", 8),
+                cursor="sizing"
+            )
+            self._grip.place(relx=1, rely=1, anchor="se", x=-6, y=-6)
+            self._grip.bind("<ButtonPress-1>", self._rs_start)
+            self._grip.bind("<B1-Motion>", self._rs_drag)
+        
+        # Bind drag events
+        for wgt in (self._bar, self._title_lbl):
+            wgt.bind("<ButtonPress-1>", self._drag_start)
+            wgt.bind("<B1-Motion>", self._drag_move)
+            wgt.bind("<Double-Button-1>", lambda e: self.toggle_max())
+        
+        # Focus on click
+        self.frame.bind("<Button-1>", lambda e: self.focus())
+        
+        bekos.wm.register(self)
+        bekos.taskbar.add_button(self)
+        
+        # Animate window appearance
+        self._animate_open()
+    
+    def _draw_border(self):
+        """Draw modern rounded border with glow effect"""
+        T = self._theme.get
+        w = self._border_canvas.winfo_width() or 544
+        h = self._border_canvas.winfo_height() or 404
+        
+        self._border_canvas.delete("all")
+        
+        # Outer glow
+        for i in range(3):
+            alpha = 40 - i * 12
+            color = self._adjust_alpha(T("glow_color"), alpha)
+            self._border_canvas.create_rectangle(
+                i, i, w-i, h-i,
+                fill="",
+                outline=color,
+                width=1
+            )
+        
+        # Main border
+        border_color = T("win_border_active") if self._active else T("win_border")
+        self._border_canvas.create_rectangle(
+            0, 0, w-1, h-1,
+            fill="",
+            outline=border_color,
+            width=1
+        )
+    
+    def _adjust_alpha(self, hex_color, alpha):
+        """Adjust color with alpha for glow effects"""
+        try:
+            hex_color = hex_color.lstrip('#')
+            r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+            alpha_factor = alpha / 100
+            r = int(r * alpha_factor)
+            g = int(g * alpha_factor)
+            b = int(b * alpha_factor)
+            return f'#{r:02x}{g:02x}{b:02x}'
+        except:
+            return hex_color
+    
+    def _animate_open(self):
+        """Smooth open animation"""
+        def animate_step(step=0, total_steps=10):
+            if step <= total_steps:
+                # Scale effect
+                progress = step / total_steps
+                scale = 0.8 + (0.2 * progress)
+                
+                # Opacity effect through color brightness
+                T = self._theme.get
+                body_bg = T("win_body")
+                r, g, b = int(body_bg[1:3], 16), int(body_bg[3:5], 16), int(body_bg[5:7], 16)
+                bright_r = min(255, int(r + (255 - r) * progress))
+                bright_g = min(255, int(g + (255 - g) * progress))
+                bright_b = min(255, int(b + (255 - b) * progress))
+                self.frame.config(bg=f'#{bright_r:02x}{bright_g:02x}{bright_b:02x}')
+                
+                self.frame.after(20, lambda: animate_step(step + 1, total_steps))
+            else:
+                # Reset to original color
+                self.frame.config(bg=T("win_body"))
+        
+        animate_step()
+    
+    def _drag_start(self, ev):
+        if self._maximized: 
+            return
+        self._dx = ev.x_root - self.frame.winfo_x()
+        self._dy = ev.y_root - self.frame.winfo_y()
+        self.focus()
+    
+    def _drag_move(self, ev):
+        if self._maximized: 
+            return
+        nx = max(0, min(ev.x_root - self._dx, self._bekos.desktop.winfo_width() - 50))
+        ny = max(0, min(ev.y_root - self._dy, self._bekos.desktop.winfo_height() - 25))
+        self.frame.place(x=nx, y=ny)
+        self._border_canvas.place(x=nx-2, y=ny-2)
+        self._draw_border()
+    
+    def _rs_start(self, ev):
+        if self._maximized: 
+            return
+        self._sw = self.frame.winfo_width()
+        self._sh = self.frame.winfo_height()
+        self._sx, self._sy = ev.x_root, ev.y_root
+    
+    def _rs_drag(self, ev):
+        if self._maximized: 
+            return
+        nw = max(280, self._sw + ev.x_root - self._sx)
+        nh = max(180, self._sh + ev.y_root - self._sy)
+        self.frame.place(width=nw, height=nh)
+        self._border_canvas.place(width=nw+4, height=nh+4)
+        self._draw_border()
+    
+    def focus(self): 
+        self._bekos.wm.focus(self)
+    
+    def _set_active(self):
+        self._active = True
+        T = self._theme.get
+        self._bar.config(bg=T("win_title_bg"))
+        self._title_lbl.config(fg=T("win_title_fg"))
+        self._draw_border()
+    
+    def _set_inactive(self):
+        self._active = False
+        T = self._theme.get
+        self._bar.config(bg=T("win_title_bg"))
+        self._title_lbl.config(fg=T("win_title_dim"))
+        self._draw_border()
+    
+    def minimize(self):
+        self._minimized = True
+        # Animate minimize
+        self.frame.after(50, lambda: self.frame.place_forget())
+        self._border_canvas.after(50, lambda: self._border_canvas.place_forget())
+        self._bekos.taskbar.refresh()
+    
+    def restore(self):
+        self._minimized = False
+        x = self.frame.winfo_x()
+        y = self.frame.winfo_y()
+        w = self.frame.winfo_width() or 540
+        h = self.frame.winfo_height() or 400
+        
+        if x < 10 and y < 10:
+            dw = self._bekos.desktop.winfo_width() or 900
+            dh = self._bekos.desktop.winfo_height() or 600
+            x, y = (dw - w) // 2, (dh - h) // 2
+        
+        self.frame.place(x=x, y=y, width=w, height=h)
+        self._border_canvas.place(x=x-2, y=y-2, width=w+4, height=h+4)
+        self._draw_border()
+        self.focus()
+        self._bekos.taskbar.refresh()
+    
+    def toggle_max(self):
+        if self._maximized:
+            self._maximized = False
+            if self._saved:
+                x, y, w, h = self._saved
+                self.frame.place(x=x, y=y, width=w, height=h)
+                self._border_canvas.place(x=x-2, y=y-2, width=w+4, height=h+4)
+        else:
+            self._saved = (
+                self.frame.winfo_x(),
+                self.frame.winfo_y(),
+                self.frame.winfo_width(),
+                self.frame.winfo_height()
+            )
+            self._maximized = True
+            dw = self._bekos.desktop.winfo_width()
+            dh = self._bekos.desktop.winfo_height() - Taskbar.HEIGHT
+            self.frame.place(x=0, y=0, width=dw, height=dh)
+            self._border_canvas.place(x=-2, y=-2, width=dw+4, height=dh+4)
+        self._draw_border()
+    
+    def close(self):
+        # Animate close
+        def do_close():
+            self._bekos.wm.unregister(self)
+            self._bekos.taskbar.remove_button(self)
+            try:
+                self.frame.destroy()
+                self._border_canvas.destroy()
+            except tk.TclError:
+                pass
+        
+        self.frame.after(30, do_close)
+    
+    def set_title(self, text):
+        self._title = text
+        self._title_lbl.config(text=text)
+        self._bekos.taskbar.refresh()
+    
+    def apply_theme(self):
+        T = self._theme.get
+        ac = self._active
+        self.frame.config(bg=T("win_body"))
+        self._bar.config(bg=T("win_title_bg"))
+        self._title_lbl.config(bg=T("win_title_bg"), fg=T("win_title_fg") if ac else T("win_title_dim"))
+        self.body.config(bg=T("win_body"))
+        self._draw_border()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# MODERN FLOATING TASKBAR
+# ═══════════════════════════════════════════════════════════════════
+
+class Taskbar:
+    HEIGHT = 48
+    
+    def __init__(self, bekos):
+        self._bekos = bekos
+        self._btns = {}
+        self._cid = None
+        self._build()
+    
+    def _build(self):
+        T = self._bekos.theme.get
+        
+        # Main taskbar container with glass effect
+        self.bar = tk.Frame(
+            self._bekos.root, 
+            bg=T("taskbar_bg"),
+            highlightthickness=0,
+            bd=0
+        )
+        self.bar.place(relx=0.5, y=-self.HEIGHT-4, anchor="n", 
+                      width=800, height=self.HEIGHT)
+        
+        # Position at bottom
+        self._position_bottom()
+        
+        # Start button (modern pill style)
+        self._sbtn = tk.Button(
+            self.bar, 
+            text="✦", 
+            bg=T("start_bg"),
+            fg=T("start_fg"), 
+            font=("SF Pro Display", 14, "bold"),
+            relief="flat", 
+            bd=0, 
+            padx=12,
+            cursor="hand2",
+            command=self._bekos.toggle_menu
+        )
+        self._sbtn.pack(side=tk.LEFT, padx=(10, 4), pady=8, ipady=2)
+        
+        # Separator
+        sep = tk.Frame(self.bar, bg=T("separator"), width=1)
+        sep.pack(side=tk.LEFT, fill=tk.Y, pady=10, padx=4)
+        
+        # App buttons area
+        self._area = tk.Frame(self.bar, bg=T("taskbar_bg"))
+        self._area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=4)
+        
+        # System tray
+        tray = tk.Frame(self.bar, bg=T("taskbar_bg"))
+        tray.pack(side=tk.RIGHT, padx=8)
+        
+        # WiFi indicator
+        wifi = self._bekos.storage.get("wifi", True)
+        self._wifi_lbl = tk.Label(
+            tray, 
+            text="📶" if wifi else "📵", 
+            bg=T("taskbar_bg"),
+            fg=T("taskbar_fg"), 
+            font=("SF Pro Display", 11),
+            cursor="hand2"
+        )
+        self._wifi_lbl.pack(side=tk.RIGHT, padx=4)
+        self._wifi_lbl.bind("<Button-1>", lambda e: self._toggle_wifi())
+        
+        # Volume indicator
+        vol = self._bekos.storage.get("volume", 70)
+        self._vol_lbl = tk.Label(
+            tray, 
+            text="🔊" if vol > 50 else ("🔉" if vol > 0 else "🔇"),
+            bg=T("taskbar_bg"),
+            fg=T("taskbar_fg"), 
+            font=("SF Pro Display", 11),
+            cursor="hand2"
+        )
+        self._vol_lbl.pack(side=tk.RIGHT, padx=4)
+        self._vol_lbl.bind("<Button-1>", lambda e: self._show_vol())
+        
+        # Brightness indicator
+        brt = self._bekos.storage.get("brightness", 80)
+        self._brt_lbl = tk.Label(
+            tray, 
+            text="☀️" if brt > 50 else "🌙",
+            bg=T("taskbar_bg"),
+            fg=T("taskbar_fg"), 
+            font=("SF Pro Display", 11),
+            cursor="hand2"
+        )
+        self._brt_lbl.pack(side=tk.RIGHT, padx=4)
+        self._brt_lbl.bind("<Button-1>", lambda e: self._show_brt())
+        
+        # Separator
+        sep2 = tk.Frame(tray, bg=T("separator"), width=1)
+        sep2.pack(side=tk.RIGHT, fill=tk.Y, padx=6, pady=10)
+        
+        # Clock with modern styling
+        self._clock = tk.Label(
+            tray, 
+            text="", 
+            bg=T("taskbar_bg"),
+            fg=T("taskbar_fg"), 
+            font=("SF Mono", 9)
+        )
+        self._clock.pack(side=tk.RIGHT, padx=4)
+        self._tick()
+        
+        # Animate taskbar appearance
+        self._animate_show()
+    
+    def _position_bottom(self):
+        """Position taskbar at bottom of screen"""
+        root_h = self._bekos.root.winfo_height()
+        self.bar.place(y=root_h - self.HEIGHT - 8)
+    
+    def _animate_show(self):
+        """Animate taskbar sliding up"""
+        def slide(step=0, total=15):
+            root_h = self._bekos.root.winfo_height()
+            target_y = root_h - self.HEIGHT - 8
+            progress = step / total
+            # Easing function
+            eased = 1 - (1 - progress) ** 3
+            current_y = target_y + (self.HEIGHT + 20) * (1 - eased)
+            self.bar.place(y=current_y)
+            if step < total:
+                self.bar.after(15, lambda: slide(step + 1, total))
+        slide()
+    
+    def _tick(self):
+        try:
+            now = datetime.now()
+            self._clock.config(text=now.strftime("%H:%M  %d %b %Y"))
+        except:
+            pass
+        self._cid = self._bekos.root.after(1000, self._tick)
+    
+    def _toggle_wifi(self):
+        cur = self._bekos.storage.get("wifi", True)
+        self._bekos.storage.set("wifi", not cur)
+        self._wifi_lbl.config(text="📶" if not cur else "📵")
+    
+    def _show_vol(self):
+        T = self._bekos.theme.get
+        popup = tk.Toplevel(self.bar)
+        popup.geometry(f"60x170+{self.bar.winfo_rootx()+self.bar.winfo_width()-180}+{self.bar.winfo_rooty()-180}")
+        popup.overrideredirect(True)
+        popup.configure(bg=T("menu_bg"))
+        popup.lift()
+        popup.focus_set()
+        
+        vf = tk.Frame(popup, bg=T("menu_bg"))
+        vf.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        tk.Label(vf, text="🔊", bg=T("menu_bg"), fg=T("menu_item_fg"), 
+                font=("SF Pro Display", 16)).pack(pady=(4, 4))
+        
+        vol_var = tk.IntVar(value=self._bekos.storage.get("volume", 70))
+        
+        def on_chg(v):
+            vol = int(float(v))
+            self._bekos.storage.set("volume", vol)
+            self._vol_lbl.config(text="🔊" if vol > 50 else ("🔉" if vol > 0 else "🔇"))
+        
+        tk.Scale(
+            vf, from_=100, to=0, variable=vol_var, 
+            bg=T("menu_bg"), fg=T("menu_item_fg"),
+            highlightthickness=0, bd=0, length=130, 
+            command=on_chg
+        ).pack()
+        
+        self._bekos.root.after(4000, popup.destroy)
+    
+    def _show_brt(self):
+        T = self._bekos.theme.get
+        popup = tk.Toplevel(self.bar)
+        popup.geometry(f"60x170+{self.bar.winfo_rootx()+self.bar.winfo_width()-230}+{self.bar.winfo_rooty()-180}")
+        popup.overrideredirect(True)
+        popup.configure(bg=T("menu_bg"))
+        popup.lift()
+        popup.focus_set()
+        
+        bf = tk.Frame(popup, bg=T("menu_bg"))
+        bf.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        tk.Label(bf, text="☀️", bg=T("menu_bg"), fg=T("menu_item_fg"), 
+                font=("SF Pro Display", 16)).pack(pady=(4, 4))
+        
+        brt_var = tk.IntVar(value=self._bekos.storage.get("brightness", 80))
+        
+        def on_chg(v):
+            brt = int(float(v))
+            self._bekos.storage.set("brightness", brt)
+            self._brt_lbl.config(text="☀️" if brt > 50 else "🌙")
+        
+        tk.Scale(
+            bf, from_=100, to=10, variable=brt_var, 
+            bg=T("menu_bg"), fg=T("menu_item_fg"),
+            highlightthickness=0, bd=0, length=130, 
+            command=on_chg
+        ).pack()
+        
+        self._bekos.root.after(4000, popup.destroy)
+    
+    def add_button(self, win):
+        T = self._bekos.theme.get
+        lbl = win._title[:15]
+        b = tk.Button(
+            self._area, 
+            text=f" {lbl} ", 
+            bg=T("task_btn_bg"),
+            fg=T("task_btn_fg"),
+            font=("SF Pro Display", 9),
+            relief="flat", 
+            bd=0, 
+            padx=10,
+            cursor="hand2",
+            command=lambda w=win: self._click(w)
+        )
+        b.pack(side=tk.LEFT, padx=2, pady=7, ipady=3)
+        self._btns[win] = b
+        
+        # Add hover effect
+        b.bind("<Enter>", lambda e, btn=b: btn.config(bg=T("btn_hover")))
+        b.bind("<Leave>", lambda e, btn=b: btn.config(bg=T("task_btn_bg")) if win is not self._bekos.wm.active else None)
+    
+    def remove_button(self, win):
+        if win in self._btns:
+            self._btns[win].destroy()
+            del self._btns[win]
+    
+    def refresh(self):
+        T = self._bekos.theme.get
+        aw = self._bekos.wm.active
+        for win, b in self._btns.items():
+            if win._minimized:
+                b.config(bg=T("btn_hover"), relief="sunken")
+            elif win is aw:
+                b.config(bg=T("task_btn_active"), fg="white", relief="flat")
+            else:
+                b.config(bg=T("task_btn_bg"), fg=T("task_btn_fg"), relief="flat")
+    
+    def _click(self, win):
+        if win._minimized:
+            win.restore()
+        elif self._bekos.wm.active is win:
+            win.minimize()
+        else:
+            self._bekos.wm.focus(win)
+    
+    def apply_theme(self):
+        T = self._bekos.theme.get
+        self.bar.config(bg=T("taskbar_bg"))
+        self._area.config(bg=T("taskbar_bg"))
+        self._clock.config(bg=T("taskbar_bg"), fg=T("taskbar_fg"))
+        self._sbtn.config(bg=T("start_bg"), fg=T("start_fg"))
+        self._wifi_lbl.config(bg=T("taskbar_bg"), fg=T("taskbar_fg"))
+        self._vol_lbl.config(bg=T("taskbar_bg"), fg=T("taskbar_fg"))
+        self._brt_lbl.config(bg=T("taskbar_bg"), fg=T("taskbar_fg"))
+        self.refresh()
+    
+    def destroy(self):
+        if self._cid:
+            self._bekos.root.after_cancel(self._cid)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# MODERN START MENU (WINDOWS 11 STYLE)
+# ═══════════════════════════════════════════════════════════════════
+
+class StartMenu:
+    APPS = [
+        ("💻", "VS Code", "vscode"), ("📄", "Word", "word"),
+        ("📊", "Excel", "excel"), ("🎨", "Paint", "paint"),
+        ("🎮", "Game Studio", "game"), ("♟", "Chess", "chess"),
+        ("🏰", "3D Maze", "maze"), ("🐍", "Snake", "snake"),
+        ("📝", "Notepad", "notepad"), ("📁", "Files", "files"),
+        ("🌐", "Browser", "browser"), ("⚙", "Settings", "settings"),
+    ]
+    
+    def __init__(self, bekos):
+        self._bekos = bekos
+        self._vis = False
+        self._frm = None
+        self._bid = None
+    
+    def toggle(self):
+        self.hide() if self._vis else self.show()
+    
+    def show(self):
+        if self._vis: 
+            return
+        self._vis = True
+        
+        T = self._bekos.theme.get
+        W, H = 320, 520
+        
+        # Position above taskbar
+        root_h = self._bekos.root.winfo_height()
+        y = root_h - Taskbar.HEIGHT - H - 12
+        
+        self._frm = tk.Frame(
+            self._bekos.root, 
+            bg=T("menu_bg"),
+            highlightthickness=1,
+            highlightbackground=T("menu_border")
+        )
+        self._frm.place(x=12, y=y, width=W, height=H)
+        self._frm.lift()
+        
+        # Header with user profile
+        hdr = tk.Frame(self._frm, bg=T("menu_header"), height=60)
+        hdr.pack(fill=tk.X)
+        hdr.pack_propagate(False)
+        
+        # User avatar placeholder
+        avatar = tk.Canvas(hdr, width=36, height=36, bg=T("menu_header"), 
+                         highlightthickness=0)
+        avatar.place(x=14, y=12)
+        avatar.create_oval(2, 2, 34, 34, fill="#ffffff30", outline="#ffffff50")
+        avatar.create_text(18, 18, text="👤", font=("SF Pro Display", 14))
+        
+        tk.Label(hdr, text="bekOS User", bg=T("menu_header"), fg="white",
+                font=("SF Pro Display", 11, "bold")).place(x=60, y=18)
+        
+        # Search bar
+        search_frame = tk.Frame(self._frm, bg=T("menu_bg"))
+        search_frame.pack(fill=tk.X, padx=12, pady=(8, 4))
+        
+        search_entry = tk.Entry(
+            search_frame, 
+            bg=T("entry_bg"), 
+            fg=T("entry_fg"),
+            font=("SF Pro Display", 10),
+            relief="flat",
+            bd=4
+        )
+        search_entry.pack(fill=tk.X, ipady=4)
+        search_entry.insert(0, "🔍  Search apps...")
+        search_entry.bind("<FocusIn>", lambda e: search_entry.delete(0, tk.END) if search_entry.get() == "🔍  Search apps..." else None)
+        search_entry.bind("<FocusOut>", lambda e: search_entry.insert(0, "🔍  Search apps...") if not search_entry.get() else None)
+        
+        # Separator
+        tk.Frame(self._frm, bg=T("separator"), height=1).pack(fill=tk.X, padx=12, pady=4)
+        
+        # App grid (modern layout)
+        apps_frame = tk.Frame(self._frm, bg=T("menu_bg"))
+        apps_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        
+        # 2-column grid
+        for i, (ic, nm, aid) in enumerate(self.APPS):
+            row, col = i // 2, i % 2
+            self._app_tile(apps_frame, ic, nm, aid, row, col)
+        
+        # Bottom power section
+        tk.Frame(self._frm, bg=T("separator"), height=1).pack(fill=tk.X, padx=12, pady=4)
+        
+        power_frame = tk.Frame(self._frm, bg=T("menu_bg"))
+        power_frame.pack(fill=tk.X, padx=8, pady=4)
+        
+        self._power_btn("⏻  Shut Down", self._sd, power_frame)
+        
+        self._bid = self._bekos.root.bind("<Button-1>", self._out, add="+")
+    
+    def _app_tile(self, parent, icon, name, app_id, row, col):
+        T = self._bekos.theme.get
+        
+        tile = tk.Frame(parent, bg=T("menu_item_bg"), cursor="hand2")
+        tile.grid(row=row, column=col, padx=3, pady=3, sticky="nsew")
+        parent.grid_columnconfigure(col, weight=1)
+        
+        icon_lbl = tk.Label(tile, text=icon, bg=T("menu_item_bg"), 
+                          font=("SF Pro Display", 20))
+        icon_lbl.pack(pady=(10, 2))
+        
+        name_lbl = tk.Label(tile, text=name, bg=T("menu_item_bg"), 
+                          fg=T("menu_item_fg"), font=("SF Pro Display", 8))
+        name_lbl.pack(pady=(0, 8))
+        
+        widgets = [tile, icon_lbl, name_lbl]
+        
+        def on_enter(e):
+            for w in widgets:
+                w.config(bg=T("menu_item_hover"))
+        
+        def on_leave(e):
+            for w in widgets:
+                w.config(bg=T("menu_item_bg"))
+        
+        def on_click(e):
+            self.hide()
+            self._bekos.launch(app_id)
+        
+        for w in widgets:
+            w.bind("<Enter>", on_enter)
+            w.bind("<Leave>", on_leave)
+            w.bind("<Button-1>", on_click)
+    
+    def _power_btn(self, text, cmd, parent):
+        T = self._bekos.theme.get
+        btn = tk.Button(
+            parent, 
+            text=text, 
+            bg=T("menu_item_bg"),
+            fg=T("menu_item_fg"),
+            font=("SF Pro Display", 10),
+            relief="flat", 
+            bd=0, 
+            anchor="w", 
+            padx=14, 
+            pady=8,
+            cursor="hand2",
+            activebackground=T("menu_item_hover"),
+            command=lambda: [self.hide(), cmd()]
+        )
+        btn.pack(fill=tk.X, padx=2, pady=2)
+    
+    def hide(self):
+        if not self._vis: 
+            return
+        self._vis = False
+        if self._frm:
+            try:
+                self._frm.destroy()
+            except:
+                pass
+            self._frm = None
+        if self._bid:
+            try:
+                self._bekos.root.unbind("<Button-1>", self._bid)
+            except:
+                pass
+            self._bid = None
+    
+    def _out(self, ev):
+        if not self._frm: 
+            return
+        fx, fy = self._frm.winfo_rootx(), self._frm.winfo_rooty()
+        fw, fh = self._frm.winfo_width(), self._frm.winfo_height()
+        sb = self._bekos.taskbar._sbtn
+        sx, sy = sb.winfo_rootx(), sb.winfo_rooty()
+        sw, sh = sb.winfo_width(), sb.winfo_height()
+        
+        if not (fx <= ev.x_root <= fx + fw and fy <= ev.y_root <= fy + fh) and \
+           not (sx <= ev.x_root <= sx + sw and sy <= ev.y_root <= sy + sh):
+            self.hide()
+    
+    def _sd(self):
+        if messagebox.askyesno("Shut Down", "Exit bekOS Nebula Edition?"):
+            self._bekos.shutdown()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# DESKTOP WITH ANIMATED BACKGROUND
+# ═══════════════════════════════════════════════════════════════════
+
+class DesktopIcon:
+    def __init__(self, bekos, emoji, title, app_id, x, y):
+        self._bekos = bekos
+        self._app_id = app_id
+        T = bekos.theme.get
+        
+        self._fr = tk.Frame(bekos.desktop, bg=T("desktop"), cursor="hand2")
+        self._fr.place(x=x, y=y)
+        
+        # Modern icon with glow effect
+        self._ic = tk.Label(
+            self._fr, 
+            text=emoji, 
+            bg=T("desktop"),
+            fg=T("icon_fg"), 
+            font=("SF Pro Display", 24)
+        )
+        self._ic.pack(pady=(6, 2))
+        
+        # Label with premium font
+        self._lb = tk.Label(
+            self._fr, 
+            text=title, 
+            bg=T("desktop"),
+            fg=T("icon_fg"),
+            font=("SF Pro Display", 7, "bold"),
+            wraplength=80,
+            justify="center"
+        )
+        self._lb.pack()
+        
+        self._sel = False
+        self._dx = self._dy = 0
+        self._dragging = False
+        
+        # Bind events
+        for w in (self._fr, self._ic, self._lb):
+            w.bind("<ButtonPress-1>", self._press)
+            w.bind("<B1-Motion>", self._drag)
+            w.bind("<ButtonRelease-1>", self._release)
+            w.bind("<Double-Button-1>", lambda e: bekos.launch(app_id))
+            w.bind("<Enter>", self._en)
+            w.bind("<Leave>", self._lv)
+    
+    def _press(self, ev):
+        self._bekos.deselect()
+        self._sel = True
+        T = self._bekos.theme.get
+        
+        # Highlight effect
+        for w in (self._fr, self._ic, self._lb):
+            w.config(bg=T("selection_bg"))
+        self._ic.config(fg="white")
+        self._lb.config(fg="white")
+        
+        self._dx = ev.x_root - self._fr.winfo_x()
+        self._dy = ev.y_root - self._fr.winfo_y()
+        self._dragging = False
+    
+    def _drag(self, ev):
+        if abs(ev.x_root - self._fr.winfo_x() - self._dx) > 3 or \
+           abs(ev.y_root - self._fr.winfo_y() - self._dy) > 3:
+            self._dragging = True
+            nx = max(0, min(ev.x_root - self._dx, 
+                   self._bekos.desktop.winfo_width() - 70))
+            ny = max(0, min(ev.y_root - self._dy, 
+                   self._bekos.desktop.winfo_height() - 70))
+            self._fr.place(x=nx, y=ny)
+    
+    def _release(self, ev):
+        if self._dragging:
+            pos = self._bekos.storage.get("icon_positions", {})
+            pos[self._app_id] = [self._fr.winfo_x(), self._fr.winfo_y()]
+            self._bekos.storage.set("icon_positions", pos)
+        self._dragging = False
+    
+    def deselect(self):
+        self._sel = False
+        T = self._bekos.theme.get
+        for w in (self._fr, self._ic, self._lb):
+            w.config(bg=T("desktop"))
+        self._ic.config(fg=T("icon_fg"))
+        self._lb.config(fg=T("icon_fg"))
+    
+    def _en(self, ev):
+        if not self._sel:
+            T = self._bekos.theme.get
+            for w in (self._fr, self._ic, self._lb):
+                w.config(bg=T("btn_hover"))
+            # Scale up animation
+            self._ic.config(font=("SF Pro Display", 25))
+    
+    def _lv(self, ev):
+        if not self._sel:
+            self.deselect()
+            self._ic.config(font=("SF Pro Display", 24))
+    
+    def apply_theme(self):
+        if not self._sel:
+            self.deselect()
+
+
+class DesktopClock:
+    def __init__(self, bekos):
+        self._bekos = bekos
+        self._visible = bekos.storage.get("show_desktop_clock", True)
+        self._build()
+        if self._visible:
+            self._update()
+    
+    def _build(self):
+        T = self._bekos.theme.get
+        self.frame = tk.Frame(self._bekos.desktop, bg=T("desktop"), bd=0)
+        if self._visible:
+            self.frame.place(relx=0.96, rely=0.02, anchor="ne")
+        
+        # Premium clock display
+        self._time_lbl = tk.Label(
+            self.frame, 
+            text="", 
+            bg=T("desktop"),
+            fg=T("win_body_fg"), 
+            font=("SF Mono", 42, "bold")
+        )
+        self._time_lbl.pack(anchor="e")
+        
+        self._date_lbl = tk.Label(
+            self.frame, 
+            text="", 
+            bg=T("desktop"),
+            fg=T("win_title_dim"), 
+            font=("SF Pro Display", 11)
+        )
+        self._date_lbl.pack(anchor="e")
+    
+    def _update(self):
+        if not self._visible: 
+            return
+        try:
+            now = datetime.now()
+            fmt = self._bekos.storage.get("clock_format", "24h")
+            time_str = now.strftime("%I:%M:%S %p" if fmt == "12h" else "%H:%M:%S")
+            self._time_lbl.config(text=time_str)
+            self._date_lbl.config(text=now.strftime("%d %B %Y"))
+        except:
+            pass
+        self._bekos.root.after(1000, self._update)
+    
+    def toggle(self):
+        self.show() if not self._visible else self.hide()
+    
+    def show(self):
+        self._visible = True
+        self._bekos.storage.set("show_desktop_clock", True)
+        self.frame.place(relx=0.96, rely=0.02, anchor="ne")
+        self._update()
+    
+    def hide(self):
+        self._visible = False
+        self._bekos.storage.set("show_desktop_clock", False)
+        self.frame.place_forget()
+    
+    def apply_theme(self):
+        T = self._bekos.theme.get
+        self.frame.config(bg=T("desktop"))
+        self._time_lbl.config(bg=T("desktop"), fg=T("win_body_fg"))
+        self._date_lbl.config(bg=T("desktop"), fg=T("win_title_dim"))
+
+
+# ═══════════════════════════════════════════════════════════════════
+# APPS (PRESERVED FROM ORIGINAL - ALL WORKING)
+# ═══════════════════════════════════════════════════════════════════
+
+class NotepadApp(OSWindow):
+    def __init__(self, bekos, path=None):
+        super().__init__(bekos, "📝 Notepad", 680, 500)
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=32)
+        tb.pack(fill=tk.X)
+        tb.pack_propagate(False)
+        
+        for txt, cmd in [("New", lambda: self._txt.delete("1.0", tk.END)), 
+                        ("Open", self._open), ("Save", self._save)]:
+            tk.Button(tb, text=txt, command=cmd, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("SF Pro Display", 9), relief="flat", bd=0, padx=10,
+                     cursor="hand2").pack(side=tk.LEFT, ipady=2, padx=1)
+        
+        tf = tk.Frame(self.body, bg=T("win_body"))
+        tf.pack(fill=tk.BOTH, expand=True)
+        
+        sb = tk.Scrollbar(tf)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        self._txt = tk.Text(tf, bg=T("entry_bg"), fg=T("entry_fg"),
+                           insertbackground=T("entry_fg"),
+                           selectbackground=T("entry_select"),
+                           font=("SF Mono", 11), wrap=tk.WORD,
+                           relief="flat", bd=8, undo=True,
+                           yscrollcommand=sb.set)
+        self._txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.config(command=self._txt.yview)
+        
+        self._sts = tk.Label(self.body, text=" Ready | UTF-8", anchor="w",
+                            bg=T("btn_bg"), fg=T("btn_fg"),
+                            font=("SF Pro Display", 8), padx=8)
+        self._sts.pack(fill=tk.X, side=tk.BOTTOM)
+        
+        self._txt.bind("<KeyRelease>", self._upd)
+        
+        if path:
+            ct = bekos.vfs.read(path)
+            if ct:
+                self._txt.insert("1.0", ct)
+        self._upd()
+    
+    def _upd(self, ev=None):
+        try:
+            p = self._txt.index(tk.INSERT)
+            l, c = p.split(".")
+            lines = self._txt.get("1.0", "end-1c").count('\n') + 1
+            self._sts.config(text=f" Lines: {lines} | UTF-8 | Ln {l}, Col {int(c)+1}")
+        except:
+            pass
+    
+    def _open(self):
+        fl = self._bekos.vfs.all_files()
+        if not fl:
+            messagebox.showinfo("Open", "No files.")
+            return
+        ch = simpledialog.askstring("Open", "Path:\n" + "\n".join(f"  {f}" for f in fl[:15]))
+        if ch:
+            ct = self._bekos.vfs.read(ch.strip())
+            if ct:
+                self._txt.delete("1.0", tk.END)
+                self._txt.insert("1.0", ct)
+    
+    def _save(self):
+        n = simpledialog.askstring("Save As", "Path (/Documents/file.txt):")
+        if n and n.strip():
+            n = n.strip()
+            parts = n.strip("/").split("/")
+            pp = "/" + "/".join(parts[:-1]) if len(parts) > 1 else "/Documents"
+            fn = parts[-1] if parts else "file.txt"
+            self._bekos.vfs.create_file(pp, fn, self._txt.get("1.0", "end-1c"))
+
+
+class WordApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "📄 Word", 860, 620)
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=38)
+        tb.pack(fill=tk.X)
+        tb.pack_propagate(False)
+        
+        for txt, cmd in [("New", self._new), ("Open", self._open), ("Save", self._save)]:
+            tk.Button(tb, text=txt, command=cmd, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("SF Pro Display", 9), relief="flat", bd=0, padx=10,
+                     cursor="hand2").pack(side=tk.LEFT, ipady=2, padx=2)
+        
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=4)
+        
+        self._bold_var = tk.BooleanVar()
+        self._italic_var = tk.BooleanVar()
+        self._underline_var = tk.BooleanVar()
+        
+        for txt, var, fnt in [("B", self._bold_var, "bold"), 
+                             ("I", self._italic_var, "italic"), 
+                             ("U", self._underline_var, "underline")]:
+            tk.Checkbutton(tb, text=txt, variable=var, indicatoron=False,
+                          bg=T("btn_bg"), fg=T("btn_fg"),
+                          selectcolor=T("btn_primary"), 
+                          font=("SF Pro Display", 9, fnt),
+                          relief="flat", bd=0, padx=8, cursor="hand2",
+                          command=self._apply).pack(side=tk.LEFT, ipady=2)
+        
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=4)
+        tk.Label(tb, text="Size:", bg=T("btn_bg"), fg=T("btn_fg"),
+                font=("SF Pro Display", 9)).pack(side=tk.LEFT, padx=2)
+        
+        self._sz_var = tk.StringVar(value="12")
+        tk.Spinbox(tb, textvariable=self._sz_var, from_=8, to=72, width=3,
+                  bg=T("entry_bg"), fg=T("entry_fg"),
+                  relief="flat", bd=2, command=self._chsz).pack(side=tk.LEFT, padx=2)
+        
+        main = tk.Frame(self.body, bg=T("win_body"))
+        main.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
+        
+        pf = tk.Frame(main, bg="#888", padx=2, pady=2)
+        pf.pack(expand=True, fill=tk.BOTH)
+        
+        self._page = tk.Text(pf, bg="white", fg="#111",
+                            font=("SF Pro Display", 12), wrap=tk.WORD,
+                            relief="flat", bd=20, undo=True, padx=30, pady=30)
+        self._page.pack(fill=tk.BOTH, expand=True)
+        
+        sb = tk.Scrollbar(self._page)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self._page.config(yscrollcommand=sb.set)
+        sb.config(command=self._page.yview)
+        
+        self._page.tag_configure("bold", font=("SF Pro Display", 12, "bold"))
+        self._page.tag_configure("italic", font=("SF Pro Display", 12, "italic"))
+        self._page.tag_configure("underline", underline=True)
+        
+        self._page.insert("1.0", "Word Document\n\nFormat text: select text, then click B, I, or U.")
+        
+        self._page.bind("<Control-b>", lambda e: self._bold_var.set(not self._bold_var.get()) or self._apply())
+        self._page.bind("<Control-i>", lambda e: self._italic_var.set(not self._italic_var.get()) or self._apply())
+        self._page.bind("<Control-u>", lambda e: self._underline_var.set(not self._underline_var.get()) or self._apply())
+    
+    def _apply(self):
+        try:
+            sel = self._page.tag_ranges(tk.SEL)
+            if sel:
+                for tag in ["bold", "italic", "underline"]:
+                    self._page.tag_remove(tag, sel[0], sel[1])
+                if self._bold_var.get():
+                    self._page.tag_add("bold", sel[0], sel[1])
+                if self._italic_var.get():
+                    self._page.tag_add("italic", sel[0], sel[1])
+                if self._underline_var.get():
+                    self._page.tag_add("underline", sel[0], sel[1])
+        except tk.TclError:
+            pass
+    
+    def _chsz(self):
+        try:
+            sz = int(self._sz_var.get())
+            self._page.config(font=("SF Pro Display", sz))
+            self._page.tag_configure("bold", font=("SF Pro Display", sz, "bold"))
+            self._page.tag_configure("italic", font=("SF Pro Display", sz, "italic"))
+        except:
+            pass
+    
+    def _new(self):
+        self._page.delete("1.0", tk.END)
+    
+    def _open(self):
+        fl = self._bekos.vfs.all_files()
+        if not fl:
+            messagebox.showinfo("Open", "No files.")
+            return
+        ch = simpledialog.askstring("Open", "Path:\n" + "\n".join(f"  {f}" for f in fl[:15]))
+        if ch:
+            ct = self._bekos.vfs.read(ch.strip())
+            if ct:
+                self._page.delete("1.0", tk.END)
+                self._page.insert("1.0", ct)
+    
+    def _save(self):
+        n = simpledialog.askstring("Save As", "Path (/Documents/doc.txt):")
+        if n and n.strip():
+            n = n.strip()
+            parts = n.strip("/").split("/")
+            pp = "/" + "/".join(parts[:-1]) if len(parts) > 1 else "/Documents"
+            fn = parts[-1] if parts else "doc.txt"
+            self._bekos.vfs.create_file(pp, fn, self._page.get("1.0", "end-1c"))
+
+
+class ExcelApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "📊 Excel", 850, 580)
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=34)
+        tb.pack(fill=tk.X)
+        tb.pack_propagate(False)
+        
+        tk.Label(tb, text="fx", bg=T("btn_bg"), fg=T("btn_primary"),
+                font=("SF Pro Display", 9, "bold")).pack(side=tk.LEFT, padx=(8, 2))
+        
+        self._fx_var = tk.StringVar()
+        tk.Entry(tb, textvariable=self._fx_var, bg=T("entry_bg"), fg=T("entry_fg"),
+                font=("SF Pro Display", 10), relief="flat", bd=2).pack(
+                    side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        
+        canvas = tk.Canvas(self.body, bg="white", highlightthickness=0)
+        canvas.pack(fill=tk.BOTH, expand=True)
+        
+        self._cells = {}
+        for row in range(25):
+            for col in range(12):
+                x1, y1 = col * 80 + 40, row * 25 + 25
+                x2, y2 = x1 + 80, y1 + 25
+                
+                if row == 0:
+                    canvas.create_rectangle(x1, y1, x2, y2, fill="#e2e8f0", outline="#cbd5e1")
+                    canvas.create_text((x1 + x2) // 2, (y1 + y2) // 2, 
+                                     text=chr(65 + col), font=("SF Pro Display", 9, "bold"))
+                
+                if col == 0:
+                    canvas.create_rectangle(x1 - 40, y1, x1, y2, fill="#e2e8f0", outline="#cbd5e1")
+                    if row > 0:
+                        canvas.create_text(x1 - 20, (y1 + y2) // 2, text=str(row), 
+                                         font=("SF Pro Display", 9))
+                
+                if row > 0:
+                    canvas.create_rectangle(x1, y1, x2, y2, fill="white", outline="#cbd5e1")
+                    entry = tk.Entry(canvas, bg="white", fg="#111",
+                                   font=("SF Pro Display", 9),
+                                   relief="flat", bd=0, justify=tk.LEFT)
+                    canvas.create_window(x1 + 2, y1 + 2, window=entry, 
+                                       anchor="nw", width=76, height=21)
+                    self._cells[(row, col)] = entry
+
+
+class PaintApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "🎨 Paint", 900, 600)
+        self._color = "#000000"
+        self._brush = 3
+        self._tool = "pen"
+        self._last_x = None
+        self._last_y = None
+        self._start_x = None
+        self._start_y = None
+        self._current_shape = None
+        self._build()
+    
+    def _build(self):
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=38)
+        tb.pack(fill=tk.X)
+        tb.pack_propagate(False)
+        
+        tools = [("✏ Pen", "pen"), ("⬜ Rect", "rect"), ("⭕ Oval", "oval"),
+                ("📏 Line", "line"), ("△ Tri", "triangle"), 
+                ("🧹 Eraser", "eraser"), ("💧 Spray", "spray")]
+        
+        for txt, tool in tools:
+            tk.Button(tb, text=txt, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("SF Pro Display", 7), relief="flat", bd=0, padx=5,
+                     cursor="hand2",
+                     command=lambda t=tool: setattr(self, '_tool', t) or self._upd_sts()
+                     ).pack(side=tk.LEFT, ipady=2, padx=1)
+        
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=4)
+        
+        for c in ["#000000", "#ffffff", "#ef4444", "#22c55e", "#3b82f6", "#f59e0b", "#8b5cf6"]:
+            cv = tk.Canvas(tb, width=20, height=20, bg=c, highlightthickness=1, cursor="hand2")
+            cv.pack(side=tk.LEFT, padx=1)
+            cv.bind("<Button-1>", lambda e, cl=c: setattr(self, '_color', cl) or self._upd_sts())
+        
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=4)
+        tk.Label(tb, text="Sz:", bg=T("btn_bg"), fg=T("btn_fg"),
+                font=("SF Pro Display", 8)).pack(side=tk.LEFT, padx=2)
+        
+        self._sz_var = tk.IntVar(value=3)
+        tk.Spinbox(tb, textvariable=self._sz_var, from_=1, to=20, width=2,
+                  bg=T("entry_bg"), fg=T("entry_fg"),
+                  relief="flat", bd=2).pack(side=tk.LEFT)
+        
+        tk.Button(tb, text="🗑 Clear", bg=T("btn_danger"), fg="white",
+                 font=("SF Pro Display", 8), relief="flat", bd=0, padx=8,
+                 cursor="hand2",
+                 command=lambda: self._cv.delete("all")).pack(side=tk.LEFT, ipady=2, padx=2)
+        
+        self._cv = tk.Canvas(self.body, bg="white", highlightthickness=0, cursor="crosshair")
+        self._cv.pack(fill=tk.BOTH, expand=True)
+        
+        self._cv.bind("<ButtonPress-1>", self._press)
+        self._cv.bind("<B1-Motion>", self._drag)
+        self._cv.bind("<ButtonRelease-1>", self._release)
+        
+        self._sts = tk.Label(self.body, text=" Tool: Pen | Color: #000000 | Size: 3", 
+                            anchor="w", bg=T("btn_bg"), fg=T("btn_fg"),
+                            font=("SF Pro Display", 8), padx=8)
+        self._sts.pack(fill=tk.X, side=tk.BOTTOM)
+    
+    def _upd_sts(self):
+        self._sts.config(text=f" Tool: {self._tool.title()} | Color: {self._color} | Size: {self._sz_var.get()}")
+    
+    def _press(self, ev):
+        self._start_x, self._start_y = ev.x, ev.y
+        self._last_x, self._last_y = ev.x, ev.y
+        self._brush = self._sz_var.get()
+        
+        if self._tool == "pen":
+            r = self._brush / 2
+            self._cv.create_oval(ev.x - r, ev.y - r, ev.x + r, ev.y + r, 
+                               fill=self._color, outline=self._color)
+        elif self._tool == "eraser":
+            r = self._brush * 3
+            self._cv.create_oval(ev.x - r, ev.y - r, ev.x + r, ev.y + r, 
+                               fill="white", outline="white")
+        elif self._tool == "spray":
+            for _ in range(self._brush * 3):
+                rx = random.randint(-self._brush * 5, self._brush * 5)
+                ry = random.randint(-self._brush * 5, self._brush * 5)
+                self._cv.create_oval(ev.x + rx, ev.y + ry, ev.x + rx + 1, ev.y + ry + 1, 
+                                   fill=self._color)
+    
+    def _drag(self, ev):
+        self._brush = self._sz_var.get()
+        
+        if self._tool == "pen":
+            if self._last_x:
+                self._cv.create_line(self._last_x, self._last_y, ev.x, ev.y, 
+                                   fill=self._color, width=self._brush, 
+                                   capstyle=tk.ROUND, smooth=True)
+            r = self._brush / 2
+            self._cv.create_oval(ev.x - r, ev.y - r, ev.x + r, ev.y + r, 
+                               fill=self._color, outline=self._color)
+            self._last_x, self._last_y = ev.x, ev.y
+        
+        elif self._tool == "eraser":
+            r = self._brush * 3
+            if self._last_x:
+                self._cv.create_line(self._last_x, self._last_y, ev.x, ev.y, 
+                                   fill="white", width=self._brush * 4, capstyle=tk.ROUND)
+            self._cv.create_oval(ev.x - r, ev.y - r, ev.x + r, ev.y + r, 
+                               fill="white", outline="white")
+            self._last_x, self._last_y = ev.x, ev.y
+        
+        elif self._tool == "spray":
+            for _ in range(self._brush * 3):
+                rx = random.randint(-self._brush * 5, self._brush * 5)
+                ry = random.randint(-self._brush * 5, self._brush * 5)
+                self._cv.create_oval(ev.x + rx, ev.y + ry, ev.x + rx + 1, ev.y + ry + 1, 
+                                   fill=self._color)
+        
+        elif self._tool in ("rect", "oval", "triangle", "line"):
+            if self._current_shape:
+                self._cv.delete(self._current_shape)
+            
+            if self._tool == "rect":
+                self._current_shape = self._cv.create_rectangle(
+                    self._start_x, self._start_y, ev.x, ev.y,
+                    outline=self._color, width=self._brush)
+            elif self._tool == "oval":
+                self._current_shape = self._cv.create_oval(
+                    self._start_x, self._start_y, ev.x, ev.y,
+                    outline=self._color, width=self._brush)
+            elif self._tool == "triangle":
+                self._current_shape = self._cv.create_polygon(
+                    self._start_x, ev.y, (self._start_x + ev.x) // 2, self._start_y, 
+                    ev.x, ev.y,
+                    outline=self._color, width=self._brush, fill="")
+            elif self._tool == "line":
+                self._current_shape = self._cv.create_line(
+                    self._start_x, self._start_y, ev.x, ev.y, 
+                    fill=self._color, width=self._brush)
+    
+    def _release(self, ev):
+        self._current_shape = None
+        self._last_x = None
+        self._last_y = None
+
+
+class VSCodeApp(OSWindow):
+    def __init__(self, bekos, path=None):
+        super().__init__(bekos, "💻 VS Code", 960, 630)
+        self._fp = path
+        self._tabs = []
+        self._active_tab = 0
+        T = self._theme.get
+        
+        main = tk.Frame(self.body, bg=T("win_body"))
+        main.pack(fill=tk.BOTH, expand=True)
+        
+        sidebar = tk.Frame(main, bg=T("sidebar_bg"), width=180)
+        sidebar.pack(side=tk.LEFT, fill=tk.Y)
+        
+        tk.Label(sidebar, text=" EXPLORER", bg=T("sidebar_bg"), fg=T("sidebar_fg"),
+                font=("SF Pro Display", 9, "bold"), anchor="w", pady=4).pack(fill=tk.X, padx=6)
+        
+        self._fl = tk.Listbox(sidebar, bg=T("entry_bg"), fg=T("entry_fg"),
+                             font=("SF Pro Display", 9), relief="flat", bd=0)
+        self._fl.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+        self._fl.bind("<Double-Button-1>", self._on_fclick)
+        self._refresh_files()
+        
+        ed = tk.Frame(main, bg=T("win_body"))
+        ed.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        
+        self._tabs_frame = tk.Frame(ed, bg=T("btn_bg"), height=28)
+        self._tabs_frame.pack(fill=tk.X)
+        
+        tb = tk.Frame(ed, bg=T("btn_bg"), height=28)
+        tb.pack(fill=tk.X)
+        tb.pack_propagate(False)
+        
+        for txt, cmd in [("New", self._new), ("Open", self._open), 
+                        ("Save", self._save), ("▶ Run", self._run)]:
+            tk.Button(tb, text=txt, command=cmd, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("SF Pro Display", 9), relief="flat", bd=0, padx=8,
+                     cursor="hand2").pack(side=tk.LEFT, ipady=1, padx=1)
+        
+        ef = tk.Frame(ed, bg=T("win_body"))
+        ef.pack(fill=tk.BOTH, expand=True)
+        
+        sb = tk.Scrollbar(ef)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        self._editor = tk.Text(ef, bg=T("entry_bg"), fg=T("entry_fg"),
+                              insertbackground=T("entry_fg"),
+                              selectbackground=T("entry_select"),
+                              font=("SF Mono", 11), wrap=tk.WORD,
+                              relief="flat", bd=6, undo=True,
+                              yscrollcommand=sb.set)
+        self._editor.pack(fill=tk.BOTH, expand=True)
+        sb.config(command=self._editor.yview)
+        
+        of = tk.Frame(ed, bg=T("win_body"), height=100)
+        of.pack(fill=tk.X, side=tk.BOTTOM)
+        
+        tk.Label(of, text=" OUTPUT", bg=T("btn_bg"), fg=T("btn_fg"),
+                font=("SF Pro Display", 8, "bold"), anchor="w", padx=6).pack(fill=tk.X)
+        
+        self._output = tk.Text(of, bg="#0a0a14", fg="#22c55e",
+                              font=("SF Mono", 9), wrap=tk.WORD,
+                              relief="flat", bd=3, height=4, state=tk.DISABLED)
+        self._output.pack(fill=tk.BOTH, expand=True, padx=2, pady=(0, 2))
+        
+        self._sts = tk.Label(ed, text=" Python 3 | UTF-8 | Ln 1, Col 1",
+                            bg=T("btn_bg"), fg=T("btn_fg"),
+                            font=("SF Pro Display", 8), anchor="w", padx=6)
+        self._sts.pack(fill=tk.X, side=tk.BOTTOM)
+        
+        self._editor.bind("<KeyRelease>", self._upd_sts)
+        self._editor.bind("<F5>", lambda e: self._run())
+        
+        self._add_tab("untitled.py", "# Write Python code here\nprint('Hello from bekOS Nebula!')\n")
+    
+    def _refresh_files(self):
+        self._fl.delete(0, tk.END)
+        for f in self._bekos.vfs.all_files():
+            icon = "📁" if self._bekos.vfs.is_dir(f) else "📄"
+            self._fl.insert(tk.END, f" {icon} {Path(f).name}")
+    
+    def _on_fclick(self, ev):
+        s = self._fl.curselection()
+        if s:
+            fn = self._fl.get(s[0]).split(" ", 2)[-1]
+            for f in self._bekos.vfs.all_files():
+                if Path(f).name == fn:
+                    self._load_file(f)
+                    break
+    
+    def _add_tab(self, name, content=""):
+        T = self._theme.get
+        lbl = tk.Label(self._tabs_frame, text=f" {name} ", bg=T("btn_bg"), fg=T("btn_fg"),
+                      font=("SF Pro Display", 9), padx=8, pady=2, cursor="hand2")
+        lbl.pack(side=tk.LEFT)
+        
+        idx = len(self._tabs)
+        lbl.bind("<Button-1>", lambda e, i=idx: self._switch_tab(i))
+        lbl.bind("<Button-3>", lambda e, i=idx: self._close_tab(i))
+        
+        self._tabs.append({"name": name, "content": content, "label": lbl})
+        self._switch_tab(idx)
+    
+    def _switch_tab(self, idx):
+        if 0 <= idx < len(self._tabs):
+            if hasattr(self, '_last_idx'):
+                self._tabs[self._last_idx]["content"] = self._editor.get("1.0", "end-1c")
+            self._active_tab = idx
+            self._last_idx = idx
+            self._editor.delete("1.0", tk.END)
+            self._editor.insert("1.0", self._tabs[idx]["content"])
+            
+            T = self._theme.get
+            for t in self._tabs:
+                t["label"].config(bg=T("btn_bg"))
+            self._tabs[idx]["label"].config(bg=T("win_body"))
+    
+    def _close_tab(self, idx):
+        if len(self._tabs) <= 1:
+            return
+        self._tabs[idx]["label"].destroy()
+        del self._tabs[idx]
+        if self._active_tab >= len(self._tabs):
+            self._active_tab = len(self._tabs) - 1
+        self._switch_tab(self._active_tab)
+    
+    def _load_file(self, path):
+        ct = self._bekos.vfs.read(path)
+        if ct is not None:
+            self._fp = path
+            name = Path(path).name
+            for i, t in enumerate(self._tabs):
+                if t["name"] == name:
+                    self._switch_tab(i)
+                    return
+            self._add_tab(name, ct)
+            self.set_title(f"💻 VS Code - {name}")
+    
+    def _new(self):
+        self._add_tab("untitled.py", "# New file\n\n")
+    
+    def _open(self):
+        fl = self._bekos.vfs.all_files()
+        if not fl:
+            messagebox.showinfo("Open", "No files.")
+            return
+        ch = simpledialog.askstring("Open", "Path:\n" + "\n".join(f"  {f}" for f in fl[:15]))
+        if ch:
+            self._load_file(ch.strip())
+    
+    def _save(self):
+        if self._tabs:
+            content = self._editor.get("1.0", "end-1c")
+            if self._fp:
+                self._bekos.vfs.write(self._fp, content)
+            else:
+                n = simpledialog.askstring("Save As", "Path (/Documents/file.py):")
+                if n and n.strip():
+                    n = n.strip()
+                    parts = n.strip("/").split("/")
+                    pp = "/" + "/".join(parts[:-1]) if len(parts) > 1 else "/Documents"
+                    fn = parts[-1] if parts else "file.py"
+                    if self._bekos.vfs.create_file(pp, fn, content):
+                        self._fp = f"{pp}/{fn}".replace("//", "/")
+    
+    def _run(self):
+        self._save()
+        code = self._editor.get("1.0", "end-1c")
+        self._output.config(state=tk.NORMAL)
+        self._output.delete("1.0", tk.END)
+        self._output.insert(tk.END, f"$ python {self._fp or 'untitled.py'}\n{'─'*50}\n")
+        self._output.see(tk.END)
+        
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
+                f.write(code)
+                tmp = f.name
+            result = subprocess.run([sys.executable, tmp], capture_output=True, text=True, timeout=10)
+            if result.stdout:
+                self._output.insert(tk.END, result.stdout)
+            if result.stderr:
+                self._output.insert(tk.END, result.stderr, "error")
+            self._output.tag_config("error", foreground="#ef4444")
+            try:
+                os.unlink(tmp)
+            except:
+                pass
+        except subprocess.TimeoutExpired:
+            self._output.insert(tk.END, "\n[Timeout]")
+        except Exception as e:
+            self._output.insert(tk.END, f"\n[Error: {e}]")
+        
+        self._output.config(state=tk.DISABLED)
+        self._output.see(tk.END)
+    
+    def _upd_sts(self, ev=None):
+        try:
+            p = self._editor.index(tk.INSERT)
+            l, c = p.split(".")
+            self._sts.config(text=f" Python 3 | UTF-8 | Ln {l}, Col {int(c)+1}")
+        except:
+            pass
+
+
+class GameStudioApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "🎮 Game Studio", 820, 620)
+        self._objects = []
+        self._selected = None
+        self._drag_obj = None
+        self._playing = False
+        self._player = None
+        self._score = 0
+        self._game_loop_id = None
+        self._build()
+    
+    def _build(self):
+        T = self._theme.get
+        tb = tk.Frame(self.body, bg=T("btn_bg"), height=38)
+        tb.pack(fill=tk.X)
+        tb.pack_propagate(False)
+        
+        for name, otype, w, h, color in [
+            ("🧱 Wall", "wall", 40, 20, "#888"),
+            ("🟢 Player", "player", 25, 25, "#5b6cf0"),
+            ("🔴 Enemy", "enemy", 25, 25, "#f85149"),
+            ("🪙 Coin", "coin", 18, 18, "#f0a020"),
+            ("🏁 Goal", "goal", 30, 30, "#22c55e"),
+        ]:
+            tk.Button(tb, text=name, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("SF Pro Display", 8), relief="flat", bd=0, padx=6,
+                     cursor="hand2",
+                     command=lambda t=otype, sw=w, sh=h, c=color: self._add(t, sw, sh, c)
+                     ).pack(side=tk.LEFT, ipady=2, padx=1)
+        
+        tk.Frame(tb, bg=T("separator"), width=1).pack(side=tk.LEFT, fill=tk.Y, pady=4, padx=6)
+        
+        tk.Button(tb, text="🗑 Delete", command=self._del, bg=T("btn_danger"), fg="white",
+                 font=("SF Pro Display", 8), relief="flat", bd=0, padx=6,
+                 cursor="hand2").pack(side=tk.LEFT, ipady=2, padx=1)
+        
+        self._play_btn = tk.Button(tb, text="▶ Play", command=self._toggle_play,
+                                  bg=T("btn_success"), fg="white",
+                                  font=("SF Pro Display", 8, "bold"),
+                                  relief="flat", bd=0, padx=10, cursor="hand2")
+        self._play_btn.pack(side=tk.LEFT, ipady=2, padx=2)
+        
+        self._score_lbl = tk.Label(tb, text="Score: 0", bg=T("btn_bg"), fg=T("btn_warning"),
+                                  font=("SF Pro Display", 9, "bold"))
+        self._score_lbl.pack(side=tk.RIGHT, padx=10)
+        
+        self._cv = tk.Canvas(self.body, bg="#0a0e14", highlightthickness=0, cursor="crosshair")
+        self._cv.pack(fill=tk.BOTH, expand=True)
+        
+        self._cv.bind("<Button-1>", self._on_click)
+        self._cv.bind("<B1-Motion>", self._on_drag)
+        self._cv.bind("<ButtonRelease-1>", lambda e: setattr(self, '_drag_obj', None))
+        
+        self.frame.bind("<Left>", lambda e: self._move(-5, 0))
+        self.frame.bind("<Right>", lambda e: self._move(5, 0))
+        self.frame.bind("<Up>", lambda e: self._move(0, -5))
+        self.frame.bind("<Down>", lambda e: self._move(0, 5))
+        self.frame.focus_set()
+        self._render()
+    
+    def _add(self, obj_type, w, h, color):
+        self._objects.append({
+            "type": obj_type, "x": 50 + len(self._objects) * 15,
+            "y": 100 + len(self._objects) * 10, "w": w, "h": h,
+            "color": color, "collected": False
+        })
+        self._render()
+    
+    def _del(self):
+        if self._selected is not None and 0 <= self._selected < len(self._objects):
+            del self._objects[self._selected]
+            self._selected = None
+            self._render()
+    
+    def _on_click(self, ev):
+        if self._playing:
+            return
+        for i, obj in reversed(list(enumerate(self._objects))):
+            if obj["x"] <= ev.x <= obj["x"] + obj["w"] and obj["y"] <= ev.y <= obj["y"] + obj["h"]:
+                self._selected = i
+                self._drag_obj = i
+                self._drag_ox = ev.x - obj["x"]
+                self._drag_oy = ev.y - obj["y"]
+                self._render()
+                return
+        self._selected = None
+        self._render()
+    
+    def _on_drag(self, ev):
+        if self._drag_obj is not None and not self._playing:
+            obj = self._objects[self._drag_obj]
+            obj["x"] = ev.x - self._drag_ox
+            obj["y"] = ev.y - self._drag_oy
+            self._render()
+    
+    def _toggle_play(self):
+        self._playing = not self._playing
+        T = self._theme.get
+        
+        if self._playing:
+            self._play_btn.config(text="⏹ Stop", bg="#f85149")
+            for obj in self._objects:
+                if obj["type"] == "player":
+                    self._player = obj
+                    break
+            if not self._player:
+                self._player = {"x": 100, "y": 300, "w": 25, "h": 25}
+            self._score = 0
+            self._score_lbl.config(text="Score: 0")
+            self._game_loop()
+        else:
+            self._play_btn.config(text="▶ Play", bg=T("btn_success"))
+            if self._game_loop_id:
+                self.frame.after_cancel(self._game_loop_id)
+            self._render()
+    
+    def _move(self, dx, dy):
+        if self._playing and self._player:
+            self._player["x"] += dx
+            self._player["y"] += dy
+    
+    def _game_loop(self):
+        if not self._playing:
+            return
+        
+        # Move enemies
+        for obj in self._objects:
+            if obj["type"] == "enemy" and not obj.get("collected") and self._player:
+                if obj["x"] < self._player["x"]:
+                    obj["x"] += 1.5
+                else:
+                    obj["x"] -= 1.5
+                if obj["y"] < self._player["y"]:
+                    obj["y"] += 1.5
+                else:
+                    obj["y"] -= 1.5
+                
+                if self._check_collision(self._player, obj):
+                    self._playing = False
+                    self._play_btn.config(text="▶ Play")
+                    self._score_lbl.config(text=f"Game Over! Score: {self._score}")
+                    self._render()
+                    return
+        
+        # Check coin collection
+        for obj in self._objects:
+            if obj["type"] == "coin" and not obj.get("collected") and self._player:
+                if self._check_collision(self._player, obj):
+                    obj["collected"] = True
+                    self._score += 10
+                    self._score_lbl.config(text=f"Score: {self._score}")
+        
+        # Check goal
+        for obj in self._objects:
+            if obj["type"] == "goal" and self._player:
+                if self._check_collision(self._player, obj):
+                    self._playing = False
+                    self._play_btn.config(text="▶ Play")
+                    self._score_lbl.config(text=f"YOU WIN! Score: {self._score}")
+                    self._render()
+                    return
+        
+        self._render()
+        self._game_loop_id = self.frame.after(20, self._game_loop)
+    
+    def _check_collision(self, a, b):
+        return (a["x"] < b["x"] + b["w"] and a["x"] + a["w"] > b["x"] and
+                a["y"] < b["y"] + b["h"] and a["y"] + a["h"] > b["y"])
+    
+    def _render(self):
+        self._cv.delete("all")
+        for i, obj in enumerate(self._objects):
+            if obj.get("collected"):
+                continue
+            outline = "#fff" if i == self._selected and not self._playing else ""
+            width = 2 if i == self._selected and not self._playing else 1
+            self._cv.create_rectangle(
+                obj["x"], obj["y"], obj["x"] + obj["w"], obj["y"] + obj["h"],
+                fill=obj["color"], outline=outline, width=width)
+        
+        if self._playing and self._player:
+            px, py = self._player["x"], self._player["y"]
+            self._cv.create_rectangle(px, py, px + self._player["w"], py + self._player["h"],
+                                     fill="#5b6cf0", outline="white", width=2)
+
+
+class ChessApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "♟ Chess", 560, 620, resizable=False)
+        self._board = []
+        self._selected = None
+        self._turn = "white"
+        self._build()
+        self._init()
+    
+    def _build(self):
+        T = self._theme.get
+        info = tk.Frame(self.body, bg=T("win_body"), height=34)
+        info.pack(fill=tk.X)
+        info.pack_propagate(False)
+        
+        self._turn_lbl = tk.Label(info, text="Turn: White (You)", bg=T("win_body"),
+                                 fg=T("win_body_fg"),
+                                 font=("SF Pro Display", 10, "bold"))
+        self._turn_lbl.pack(side=tk.LEFT, padx=10, pady=4)
+        
+        self._cv = tk.Canvas(self.body, width=480, height=480, bg="#1a1a2e", highlightthickness=0)
+        self._cv.pack(pady=10)
+        self._cv.bind("<Button-1>", self._click)
+        
+        ctrl = tk.Frame(self.body, bg=T("win_body"))
+        ctrl.pack(fill=tk.X, padx=6, pady=4)
+        
+        tk.Button(ctrl, text="New Game", command=self._init, bg=T("btn_bg"), fg=T("btn_fg"),
+                 font=("SF Pro Display", 9), relief="flat", bd=0, padx=10,
+                 cursor="hand2").pack(side=tk.LEFT, padx=4)
+    
+    def _init(self):
+        self._board = [
+            ["bR", "bN", "bB", "bQ", "bK", "bB", "bN", "bR"],
+            ["bP", "bP", "bP", "bP", "bP", "bP", "bP", "bP"],
+            ["", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "", "", ""],
+            ["wP", "wP", "wP", "wP", "wP", "wP", "wP", "wP"],
+            ["wR", "wN", "wB", "wQ", "wK", "wB", "wN", "wR"],
+        ]
+        self._selected = None
+        self._turn = "white"
+        self._turn_lbl.config(text="Turn: White (You)")
+        self._draw()
+    
+    def _draw(self):
+        self._cv.delete("all")
+        colors = ["#f0d9b5", "#b58863"]
+        pieces = {
+            "wK": "♔", "wQ": "♕", "wR": "♖", "wB": "♗", "wN": "♘", "wP": "♙",
+            "bK": "♚", "bQ": "♛", "bR": "♜", "bB": "♝", "bN": "♞", "bP": "♟"
+        }
+        
+        for r in range(8):
+            for c in range(8):
+                x1, y1 = c * 60, r * 60
+                x2, y2 = x1 + 60, y1 + 60
+                self._cv.create_rectangle(x1, y1, x2, y2, fill=colors[(r + c) % 2], outline="")
+                
+                if self._selected == (r, c):
+                    self._cv.create_rectangle(x1 + 2, y1 + 2, x2 - 2, y2 - 2,
+                                            outline="#6c5ce7", width=3)
+                
+                piece = self._board[r][c]
+                if piece:
+                    self._cv.create_text(x1 + 30, y1 + 30, text=pieces.get(piece, ""),
+                                       font=("SF Pro Display", 32), fill="#111")
+    
+    def _click(self, ev):
+        if self._turn == "black":
+            return
+        col = ev.x // 60
+        row = ev.y // 60
+        
+        if row < 0 or row > 7 or col < 0 or col > 7:
+            return
+        
+        if self._selected is None:
+            piece = self._board[row][col]
+            if piece and piece[0] == 'w':
+                self._selected = (row, col)
+                self._draw()
+        else:
+            sr, sc = self._selected
+            piece = self._board[sr][sc]
+            
+            if (row, col) != (sr, sc):
+                target = self._board[row][col]
+                if not target or target[0] != 'w':
+                    self._board[row][col] = piece
+                    self._board[sr][sc] = ""
+                    
+                    if target == "bK":
+                        self._turn_lbl.config(text="You Win!")
+                        self._turn = "none"
+                    
+                    if self._turn != "none":
+                        self._turn = "black"
+                        self._turn_lbl.config(text="Turn: Black (AI)")
+                        self._draw()
+                        self._bekos.root.after(500, self._ai_move)
+            
+            self._selected = None
+            if self._turn == "white":
+                self._draw()
+    
+    def _ai_move(self):
+        if self._turn != "black":
+            return
+        
+        moves = []
+        for r in range(8):
+            for c in range(8):
+                if self._board[r][c] and self._board[r][c][0] == 'b':
+                    for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1),
+                                 (-1, -1), (-1, 1), (1, -1), (1, 1)]:
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < 8 and 0 <= nc < 8:
+                            target = self._board[nr][nc]
+                            if not target or target[0] == 'w':
+                                moves.append((r, c, nr, nc))
+        
+        if moves:
+            r, c, nr, nc = random.choice(moves)
+            captured = self._board[nr][nc]
+            self._board[nr][nc] = self._board[r][c]
+            self._board[r][c] = ""
+            
+            if captured == "wK":
+                self._turn_lbl.config(text="AI Wins!")
+                self._turn = "none"
+        
+        if self._turn != "none":
+            self._turn = "white"
+            self._turn_lbl.config(text="Turn: White (You)")
+        self._draw()
+
+
+class SnakeApp(OSWindow):
+    G, C = 20, 20
+    
+    def __init__(self, bekos):
+        super().__init__(bekos, "🐍 Snake", self.G * self.C + 12, self.G * self.C + 60, resizable=False)
+        self._run = False
+        self._sn = [(10, 10), (10, 9), (10, 8)]
+        self._d = (0, 1)
+        self._nd = (0, 1)
+        self._fd = None
+        self._sc = 0
+        self._hi = self._bekos.storage.get("snake_high", 0)
+        self._sp = 100
+        self._lid = None
+        self._psd = False
+        
+        T = self._theme.get
+        self._sl = tk.Label(self.body, text=f"Score: 0  High: {self._hi}", 
+                           bg=T("win_body"), fg=T("win_body_fg"),
+                           font=("SF Mono", 10, "bold"))
+        self._sl.pack(pady=4)
+        
+        self._cv = tk.Canvas(self.body, width=self.G * self.C, height=self.G * self.C,
+                            bg="#0a0e14", highlightthickness=0)
+        self._cv.pack()
+        
+        ctrl = tk.Frame(self.body, bg=T("win_body"))
+        ctrl.pack(fill=tk.X, padx=4, pady=4)
+        
+        for t, c in [("▶ New", self._nw), ("⏸ Pause", self._ps)]:
+            bg_color = T("btn_success") if "New" in t else T("btn_warning")
+            tk.Button(ctrl, text=t, command=c, bg=bg_color, fg="white",
+                     font=("SF Pro Display", 9, "bold"), relief="flat", bd=0, padx=10,
+                     cursor="hand2").pack(side=tk.LEFT, padx=2)
+        
+        for k, d in [("<Up>", (-1, 0)), ("<Down>", (1, 0)), 
+                    ("<Left>", (0, -1)), ("<Right>", (0, 1)),
+                    ("<w>", (-1, 0)), ("<s>", (1, 0)), 
+                    ("<a>", (0, -1)), ("<d>", (0, 1))]:
+            self.frame.bind(k, lambda e, d=d: self._qd(d))
+        
+        self.frame.bind("<space>", lambda e: self._nw())
+        self.frame.focus_set()
+        self._spf()
+        self._draw()
+    
+    def _qd(self, d):
+        if d != (-self._d[0], -self._d[1]):
+            self._nd = d
+    
+    def _nw(self):
+        if self._lid:
+            self.frame.after_cancel(self._lid)
+        self._sn = [(10, 10), (10, 9), (10, 8)]
+        self._d = (0, 1)
+        self._nd = (0, 1)
+        self._sc = 0
+        self._sp = 100
+        self._psd = False
+        self._spf()
+        self._run = True
+        self._sl.config(text=f"Score: 0  High: {self._hi}")
+        self._cv.delete("pause")
+        self._draw()
+        self._loop()
+    
+    def _ps(self):
+        if not self._run:
+            return
+        self._psd = not self._psd
+        if self._psd:
+            if self._lid:
+                self.frame.after_cancel(self._lid)
+                self._lid = None
+            cw, ch = self.G * self.C // 2, self.G * self.C // 2
+            self._cv.create_text(cw, ch, text="PAUSED", fill="#fff",
+                               font=("SF Mono", 16, "bold"), tags="pause")
+        else:
+            self._cv.delete("pause")
+            self._loop()
+    
+    def _spf(self):
+        while True:
+            p = (random.randint(0, self.G - 1), random.randint(0, self.G - 1))
+            if p not in self._sn:
+                self._fd = p
+                break
+    
+    def _loop(self):
+        if not self._run or self._psd:
+            return
+        
+        self._d = self._nd
+        h = self._sn[0]
+        nh = (h[0] + self._d[0], h[1] + self._d[1])
+        
+        if nh[0] < 0 or nh[0] >= self.G or nh[1] < 0 or nh[1] >= self.G or nh in self._sn:
+            self._ov()
+            return
+        
+        self._sn.insert(0, nh)
+        if nh == self._fd:
+            self._sc += 10
+            self._sp = max(50, self._sp - 1)
+            self._spf()
+        else:
+            self._sn.pop()
+        
+        self._sl.config(text=f"Score: {self._sc}  High: {self._hi}")
+        self._draw()
+        self._lid = self.frame.after(self._sp, self._loop)
+    
+    def _draw(self):
+        self._cv.delete("all")
+        cs = self.C
+        
+        for r in range(self.G):
+            for c in range(self.G):
+                self._cv.create_rectangle(c * cs, r * cs, (c + 1) * cs, (r + 1) * cs,
+                                        fill="#0a0e14", outline="#1a1f2e")
+        
+        for i, (r, c) in enumerate(self._sn):
+            x1, y1 = c * cs + 1, r * cs + 1
+            color = "#58a6ff" if i == 0 else "#3fb950"
+            self._cv.create_rectangle(x1, y1, x1 + cs - 2, y1 + cs - 2, fill=color)
+        
+        if self._fd:
+            fr, fc = self._fd
+            cx, cy = fc * cs + cs // 2, fr * cs + cs // 2
+            self._cv.create_oval(cx - 6, cy - 6, cx + 6, cy + 6, fill="#f85149")
+    
+    def _ov(self):
+        self._run = False
+        self._lid = None
+        if self._sc > self._hi:
+            self._hi = self._sc
+            self._bekos.storage.set("snake_high", self._hi)
+        self._sl.config(text=f"Score: {self._sc}  High: {self._hi}")
+        
+        cw, ch = self.G * self.C // 2, self.G * self.C // 2
+        self._cv.create_rectangle(cw - 60, ch - 20, cw + 60, ch + 20, fill="#0a0e14", outline="#58a6ff", width=2)
+        self._cv.create_text(cw, ch, text="GAME OVER", fill="#f85149",
+                           font=("SF Mono", 14, "bold"))
+    
+    def close(self):
+        self._run = False
+        if self._lid:
+            self.frame.after_cancel(self._lid)
+        super().close()
+
+
+class Maze3DApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "🏰 3D Maze", 800, 600, resizable=False)
+        self._run = False
+        self._map = []
+        self._px, self._py = 1.5, 1.5
+        self._ang = 0
+        self._keys = set()
+        self._lid = None
+        self._steps = 0
+        self._best = self._bekos.storage.get("maze_best", 999)
+        self._build()
+        self._gen()
+        self._start()
+    
+    def _build(self):
+        T = self._theme.get
+        self._cv = tk.Canvas(self.body, bg="#0a0a14", highlightthickness=0)
+        self._cv.pack(fill=tk.BOTH, expand=True)
+        
+        self._sl = tk.Label(self.body, text=f"Steps: 0 | Best: {self._best}", 
+                           bg=T("win_body"), fg=T("win_body_fg"),
+                           font=("SF Mono", 9))
+        self._sl.place(x=10, y=10)
+        
+        tk.Label(self.body, text="WASD=Move ←→=Rotate ESC=Exit", bg=T("win_body"),
+                fg=T("win_title_dim"), font=("SF Pro Display", 7)).pack(side=tk.BOTTOM, pady=2)
+        
+        self.frame.bind("<KeyPress>", lambda e: self._keys.add(e.keysym.lower()))
+        self.frame.bind("<KeyRelease>", lambda e: self._keys.discard(e.keysym.lower()))
+        self.frame.bind("<Escape>", lambda e: self.close())
+        self.frame.focus_set()
+    
+    def _gen(self):
+        self._map = [
+            [1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            [1, 0, 1, 0, 1, 0, 1, 1, 0, 1],
+            [1, 0, 1, 0, 0, 0, 0, 1, 0, 1],
+            [1, 0, 0, 0, 1, 1, 0, 0, 0, 1],
+            [1, 1, 1, 0, 0, 0, 0, 1, 0, 1],
+            [1, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            [1, 0, 1, 1, 1, 0, 1, 1, 0, 1],
+            [1, 0, 0, 0, 0, 0, 0, 0, 2, 1],
+            [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        ]
+    
+    def _start(self):
+        if self._lid:
+            self.frame.after_cancel(self._lid)
+        self._px, self._py = 1.5, 1.5
+        self._ang = 0
+        self._steps = 0
+        self._run = True
+        self._loop()
+    
+    def _loop(self):
+        if not self._run:
+            return
+        
+        sp = 0.07
+        rs = 3
+        
+        if 'left' in self._keys:
+            self._ang -= rs
+        if 'right' in self._keys:
+            self._ang += rs
+        
+        dx = math.cos(math.radians(self._ang)) * sp
+        dy = math.sin(math.radians(self._ang)) * sp
+        
+        if 'w' in self._keys:
+            nx, ny = self._px + dx, self._py + dy
+            if self._map[int(ny)][int(nx)] != 1:
+                self._px, self._py = nx, ny
+                self._steps += 1
+        
+        if 's' in self._keys:
+            nx, ny = self._px - dx, self._py - dy
+            if self._map[int(ny)][int(nx)] != 1:
+                self._px, self._py = nx, ny
+                self._steps += 1
+        
+        if 'a' in self._keys:
+            nx, ny = self._px - dy, self._py + dx
+            if self._map[int(ny)][int(nx)] != 1:
+                self._px, self._py = nx, ny
+                self._steps += 1
+        
+        if 'd' in self._keys:
+            nx, ny = self._px + dy, self._py - dx
+            if self._map[int(ny)][int(nx)] != 1:
+                self._px, self._py = nx, ny
+                self._steps += 1
+        
+        if self._map[int(self._py)][int(self._px)] == 2:
+            if self._steps < self._best:
+                self._best = self._steps
+                self._bekos.storage.set("maze_best", self._best)
+            self._cv.create_text(400, 280, text="YOU WIN!", fill="#22c55e",
+                               font=("SF Mono", 30, "bold"))
+            self._run = False
+        
+        self._sl.config(text=f"Steps: {self._steps} | Best: {self._best}")
+        self._render()
+        self._lid = self.frame.after(18, self._loop)
+    
+    def _render(self):
+        self._cv.delete("all")
+        w, h = 800, 600
+        self._cv.create_rectangle(0, 0, w, h // 2, fill="#1a1a2e")
+        self._cv.create_rectangle(0, h // 2, w, h, fill="#111")
+        
+        for x in range(0, w, 2):
+            ra = self._ang - 30 + (x / w) * 60
+            ca, sa = math.cos(math.radians(ra)), math.sin(math.radians(ra))
+            
+            for d in range(0, 1500, 1):
+                rx = self._px + ca * d / 100
+                ry = self._py + sa * d / 100
+                
+                if 0 <= int(ry) < 10 and 0 <= int(rx) < 10:
+                    if self._map[int(ry)][int(rx)] in (1, 2):
+                        wh = 4000 / d
+                        wh = min(wh, h)
+                        sh = max(0, min(255, int(200 * (1 - d / 1200))))
+                        
+                        if self._map[int(ry)][int(rx)] == 2:
+                            col = f"#{sh:02x}{200:02x}{sh//2:02x}"
+                        else:
+                            col = f"#{sh//2:02x}{sh//2:02x}{sh:02x}"
+                        
+                        self._cv.create_rectangle(
+                            x, h // 2 - wh // 2, x + 2, h // 2 + wh // 2,
+                            fill=col, outline="")
+                        break
+    
+    def close(self):
+        self._run = False
+        if self._lid:
+            self.frame.after_cancel(self._lid)
+        super().close()
+
+
+class FileManagerApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "📁 Files", 700, 500)
+        self._cwd = "/"
+        self._build()
+        self._refresh()
+    
+    def _build(self):
+        T = self._theme.get
+        
+        # Modern sidebar
+        sidebar = tk.Frame(self.body, bg=T("sidebar_bg"), width=160)
+        sidebar.pack(side=tk.LEFT, fill=tk.Y)
+        sidebar.pack_propagate(False)
+        
+        # Sidebar header
+        tk.Label(sidebar, text=" NAVIGATION", bg=T("sidebar_bg"), fg=T("sidebar_fg"),
+                font=("SF Pro Display", 8, "bold"), anchor="w", padx=10, pady=6).pack(fill=tk.X)
+        
+        for name, path in [
+            ("📁 Documents", "/Documents"),
+            ("📁 Projects", "/Projects"),
+            ("📁 Downloads", "/Downloads")
+        ]:
+            btn = tk.Button(sidebar, text=name, bg=T("sidebar_bg"), fg=T("sidebar_fg"),
+                          font=("SF Pro Display", 9), relief="flat", bd=0, anchor="w",
+                          padx=10, pady=5, cursor="hand2",
+                          command=lambda p=path: self._go(p))
+            btn.pack(fill=tk.X)
+            
+            # Hover effect
+            btn.bind("<Enter>", lambda e, b=btn: b.config(bg=T("btn_hover")))
+            btn.bind("<Leave>", lambda e, b=btn: b.config(bg=T("sidebar_bg")))
+        
+        # Main area
+        main = tk.Frame(self.body, bg=T("win_body"))
+        main.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        
+        # Toolbar
+        tb = tk.Frame(main, bg=T("btn_bg"), height=34)
+        tb.pack(fill=tk.X)
+        tb.pack_propagate(False)
+        
+        for t, c in [
+            ("🏠", lambda: self._go("/")),
+            ("⬆", self._up),
+            ("+File", self._mf),
+            ("+Dir", self._md),
+            ("🗑", self._dl)
+        ]:
+            tk.Button(tb, text=t, command=c, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("SF Pro Display", 9), relief="flat", bd=0, padx=8,
+                     cursor="hand2").pack(side=tk.LEFT, ipady=1, padx=1)
+        
+        # Path bar
+        self._path_lbl = tk.Label(main, text="📍 /", bg=T("win_body"), fg=T("win_body_fg"),
+                                 font=("SF Mono", 9), anchor="w", padx=10, pady=6)
+        self._path_lbl.pack(fill=tk.X)
+        
+        # File list
+        self._lb = tk.Listbox(main, bg=T("entry_bg"), fg=T("entry_fg"),
+                             font=("SF Pro Display", 10), relief="flat", bd=0)
+        self._lb.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        self._lb.bind("<Double-Button-1>", self._open)
+    
+    def _go(self, path):
+        self._cwd = path
+        self._refresh()
+    
+    def _up(self):
+        self._cwd = "/".join(self._cwd.rstrip("/").split("/")[:-1]) or "/"
+        self._refresh()
+    
+    def _refresh(self):
+        self._lb.delete(0, tk.END)
+        self._path_lbl.config(text=f"📍 {self._cwd}")
+        
+        if self._cwd != "/":
+            self._lb.insert(tk.END, "📁 ..")
+        
+        for n, d in self._bekos.vfs.list_types(self._cwd):
+            self._lb.insert(tk.END, f"{'📁' if d else '📄'} {n}")
+    
+    def _gn(self):
+        s = self._lb.curselection()
+        return None if not s else self._lb.get(s[0]).split(" ", 1)[-1] if " " in self._lb.get(s[0]) else self._lb.get(s[0])
+    
+    def _gp(self):
+        n = self._gn()
+        if n is None:
+            return None
+        if n == "..":
+            return "/".join(self._cwd.rstrip("/").split("/")[:-1]) or "/"
+        return f"{self._cwd.rstrip('/')}/{n}"
+    
+    def _open(self, ev=None):
+        p = self._gp()
+        if p and self._bekos.vfs.is_dir(p):
+            self._cwd = p
+            self._refresh()
+        elif p:
+            NotepadApp(self._bekos, p)
+    
+    def _mf(self):
+        n = simpledialog.askstring("New File", "Name:")
+        if n and n.strip():
+            self._bekos.vfs.create_file(self._cwd, n.strip(), "")
+            self._refresh()
+    
+    def _md(self):
+        n = simpledialog.askstring("New Folder", "Name:")
+        if n and n.strip():
+            self._bekos.vfs.mkdir(self._cwd, n.strip())
+            self._refresh()
+    
+    def _dl(self):
+        p = self._gp()
+        if p and self._gn() != "..":
+            self._bekos.vfs.delete(p)
+            self._refresh()
+
+
+class BrowserApp(OSWindow):
+    def __init__(self, bekos):
+        super().__init__(bekos, "🌐 Browser", 900, 600)
+        T = self._theme.get
+        
+        # Navigation bar
+        nav = tk.Frame(self.body, bg=T("win_body"))
+        nav.pack(fill=tk.X, padx=10, pady=(10, 6))
+        
+        self._ue = tk.Entry(nav, bg=T("entry_bg"), fg=T("entry_fg"),
+                           font=("SF Pro Display", 11), relief="flat", bd=6)
+        self._ue.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        self._ue.insert(0, "https://www.google.com")
+        self._ue.bind("<Return>", lambda e: self._go())
+        
+        tk.Button(nav, text="Go", command=self._go, bg=T("btn_primary"), fg="white",
+                 font=("SF Pro Display", 10, "bold"), relief="flat", bd=0, padx=16,
+                 cursor="hand2").pack(side=tk.LEFT)
+        
+        # Quick links
+        ql = tk.Frame(self.body, bg=T("win_body"))
+        ql.pack(fill=tk.X, padx=10)
+        
+        for nm, url in [("Google", "google.com"), ("YouTube", "youtube.com"), ("GitHub", "github.com")]:
+            tk.Button(ql, text=nm, bg=T("btn_bg"), fg=T("btn_fg"),
+                     font=("SF Pro Display", 8), relief="flat", bd=0, padx=10,
+                     cursor="hand2",
+                     command=lambda u=url: self._ue.delete(0, tk.END) or 
+                                          self._ue.insert(0, f"https://www.{u}") or 
+                                          self._go()).pack(side=tk.LEFT)
+        
+        # Content area
+        self._ct = tk.Frame(self.body, bg="white")
+        self._ct.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+        
+        if HAS_WEB:
+            try:
+                self._web = HtmlFrame(self._ct, messages_enabled=False)
+                self._web.pack(fill=tk.BOTH, expand=True)
+                self._go()
+            except:
+                self._fb()
+        else:
+            self._fb()
+    
+    def _fb(self):
+        tk.Label(self._ct, text="\n\nInstall: pip install tkinterweb", bg="white",
+                fg="#666", font=("SF Pro Display", 11)).pack(expand=True)
+    
+    def _go(self):
+        url = self._ue.get().strip()
+        if not url:
+            return
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        if HAS_WEB and hasattr(self, '_web'):
+            try:
+                self._web.load_website(url)
+            except:
+                webbrowser.open(url)
+        else:
+            webbrowser.open(url)
+
+
+class SettingsApp(OSWindow):
+    """PREMIUM SETTINGS WITH FULL WALLPAPER SYSTEM"""
+    
+    WALLPAPERS = {
+        "Dark Nebula": {
+            "Midnight": "#0a0a1a", "Navy": "#0a0f24", "Space": "#0a0a14",
+            "Charcoal": "#1a1a2e", "Obsidian": "#0f0f1a", "Abyss": "#0a0a20"
+        },
+        "Cool Accents": {
+            "Ocean": "#0a1628", "Sapphire": "#0a0a2e", "Azure": "#0a142e",
+            "Teal": "#0a2a2a", "Ice": "#1a2a3e", "Frost": "#0a1a2e"
+        },
+        "Nature": {
+            "Forest": "#0a1a0e", "Emerald": "#0a2a1a", "Mint": "#0a1e1a",
+            "Olive": "#1a2a0a", "Sage": "#1a2a1a", "Pine": "#0a1a0a"
+        },
+        "Warm Sunset": {
+            "Sunset": "#2d0a14", "Rose": "#2e0a1a", "Coral": "#2e1a1a",
+            "Amber": "#1a140a", "Ruby": "#2e0a0a", "Gold": "#2e2a0a"
+        },
+        "Royal Purple": {
+            "Purple": "#1a0a2e", "Lavender": "#1a1a2e", "Orchid": "#2e0a2e",
+            "Plum": "#2a0a2a", "Violet": "#1a0a2a", "Amethyst": "#2a0a3e"
+        },
+        "Light Clean": {
+            "White": "#f0f2f5", "Silver": "#e8e8e8", "Slate": "#d0d4de",
+            "Pearl": "#f5f5f5", "Cloud": "#e0e4f0", "Linen": "#fafafa"
+        },
+    }
+    
+    def __init__(self, bekos):
+        super().__init__(bekos, "⚙ Settings", 600, 650, resizable=False)
+        self._fps_frames = 0
+        self._fps_start = time.perf_counter()
+        self._fps = 0
+        self._build()
+        self._fps_loop()
+    
+    def _build(self):
+        T = self._theme.get
+        bd = self.body
+        
+        # Scrollable canvas
+        canvas = tk.Canvas(bd, bg=T("win_body"), highlightthickness=0)
+        scrollbar = tk.Scrollbar(bd, orient=tk.VERTICAL, command=canvas.yview)
+        sf = tk.Frame(canvas, bg=T("win_body"))
+        
+        sf.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=sf, anchor="nw", width=580)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        
+        # Header
+        tk.Label(sf, text="⚙ Settings", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 28, "bold")).pack(pady=16)
+        
+        # FPS counter
+        self._fps_lbl = tk.Label(sf, text="FPS: --", bg=T("win_body"), fg=T("btn_success"),
+                                font=("SF Mono", 32, "bold"))
+        self._fps_lbl.pack(pady=4)
+        
+        tk.Label(sf, text="performance monitor", bg=T("win_body"), fg=T("win_title_dim"),
+                font=("SF Pro Display", 8)).pack()
+        
+        tk.Frame(sf, bg=T("separator"), height=1).pack(fill=tk.X, padx=24, pady=12)
+        
+        # System section
+        tk.Label(sf, text="🖥  System", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 14, "bold")).pack(anchor="w", padx=24, pady=(4, 0))
+        
+        # Desktop clock toggle
+        cf = tk.Frame(sf, bg=T("win_body"))
+        cf.pack(fill=tk.X, padx=24, pady=6)
+        
+        tk.Label(cf, text="Desktop Clock", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 10)).pack(side=tk.LEFT)
+        
+        self._clock_var = tk.BooleanVar(value=self._bekos.storage.get("show_desktop_clock", True))
+        tk.Checkbutton(cf, variable=self._clock_var, bg=T("win_body"),
+                      command=lambda: self._bekos.desktop_clock.toggle(),
+                      selectcolor=T("accent")).pack(side=tk.RIGHT, padx=10)
+        
+        tk.Frame(sf, bg=T("separator"), height=1).pack(fill=tk.X, padx=24, pady=8)
+        
+        # Theme section
+        tk.Label(sf, text="🎨  Appearance", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 14, "bold")).pack(anchor="w", padx=24, pady=(4, 0))
+        
+        # Theme switch
+        theme_frame = tk.Frame(sf, bg=T("win_body"))
+        theme_frame.pack(fill=tk.X, padx=24, pady=6)
+        
+        tk.Label(theme_frame, text="Color Mode", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 10)).pack(side=tk.LEFT)
+        
+        self._tb = tk.Button(theme_frame, text="", command=self._tg, bg=T("btn_primary"), fg="white",
+                            font=("SF Pro Display", 10), relief="flat", bd=0, padx=16, pady=6,
+                            cursor="hand2")
+        self._tb.pack(side=tk.RIGHT)
+        
+        # Accent color picker
+        acc_frame = tk.Frame(sf, bg=T("win_body"))
+        acc_frame.pack(fill=tk.X, padx=24, pady=6)
+        
+        tk.Label(acc_frame, text="Accent Color", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 10)).pack(side=tk.LEFT)
+        
+        self._accent_btn = tk.Button(acc_frame, text="Choose", command=self._pick_accent,
+                                    bg=T("btn_bg"), fg=T("btn_fg"),
+                                    font=("SF Pro Display", 10), relief="flat", bd=0,
+                                    padx=16, pady=6, cursor="hand2")
+        self._accent_btn.pack(side=tk.RIGHT)
+        
+        tk.Frame(sf, bg=T("separator"), height=1).pack(fill=tk.X, padx=24, pady=8)
+        
+        # Wallpaper gallery
+        tk.Label(sf, text="🖼  Wallpaper Gallery", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 14, "bold")).pack(anchor="w", padx=24, pady=(4, 0))
+        
+        for cat_name, colors in self.WALLPAPERS.items():
+            tk.Label(sf, text=cat_name, bg=T("win_body"), fg=T("accent"),
+                    font=("SF Pro Display", 9, "bold")).pack(anchor="w", padx=24, pady=(8, 2))
+            
+            grid = tk.Frame(sf, bg=T("win_body"))
+            grid.pack(fill=tk.X, padx=24, pady=2)
+            
+            row = None
+            for i, (name, color) in enumerate(colors.items()):
+                if i % 6 == 0:
+                    row = tk.Frame(grid, bg=T("win_body"))
+                    row.pack(fill=tk.X, pady=2)
+                
+                is_current = self._bekos.storage.get("wallpaper_color", "#0a0a1a") == color
+                
+                swatch_frame = tk.Frame(row, bg=T("win_body"))
+                swatch_frame.pack(side=tk.LEFT, padx=3)
+                
+                swatch = tk.Canvas(swatch_frame, width=36, height=36, bg=color,
+                                 highlightthickness=2,
+                                 highlightbackground="white" if is_current else T("separator"),
+                                 cursor="hand2")
+                swatch.pack()
+                
+                swatch.bind("<Button-1>", lambda e, c=color: self._apply_wp(c))
+                
+                if is_current:
+                    swatch.create_text(18, 18, text="✓", fill="white",
+                                     font=("SF Pro Display", 12, "bold"))
+        
+        # Custom wallpaper
+        tk.Frame(sf, bg=T("separator"), height=1).pack(fill=tk.X, padx=24, pady=8)
+        
+        tk.Label(sf, text="📁  Custom Wallpaper", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 14, "bold")).pack(anchor="w", padx=24, pady=(4, 0))
+        
+        imf = tk.Frame(sf, bg=T("win_body"))
+        imf.pack(fill=tk.X, padx=24, pady=6)
+        
+        tk.Button(imf, text="📁 Choose Image...", command=self._ci, bg=T("btn_bg"), fg=T("btn_fg"),
+                 font=("SF Pro Display", 10), relief="flat", bd=0, padx=16, pady=8,
+                 cursor="hand2").pack(side=tk.LEFT)
+        
+        tk.Button(imf, text="🗑 Remove", command=self._ri, bg=T("btn_danger"), fg="white",
+                 font=("SF Pro Display", 9), relief="flat", bd=0, padx=12, pady=8,
+                 cursor="hand2").pack(side=tk.LEFT, padx=8)
+        
+        # System info
+        tk.Frame(sf, bg=T("separator"), height=1).pack(fill=tk.X, padx=24, pady=10)
+        
+        tk.Label(sf, text="📊  System Info", bg=T("win_body"), fg=T("win_body_fg"),
+                font=("SF Pro Display", 14, "bold")).pack(anchor="w", padx=24, pady=(4, 0))
+        
+        self._il = tk.Label(sf, text="", bg=T("win_body"), fg=T("win_body_fg"),
+                           font=("SF Mono", 9), justify=tk.LEFT)
+        self._il.pack(anchor="w", padx=24, pady=6)
+        
+        self._ub()
+        self._rf()
+    
+    def _fps_loop(self):
+        self._fps_frames += 1
+        elapsed = time.perf_counter() - self._fps_start
+        if elapsed >= 1.0:
+            self._fps = round(self._fps_frames / elapsed)
+            self._fps_frames = 0
+            self._fps_start = time.perf_counter()
+            
+            if self._fps >= 55:
+                color = "#10b981"
+            elif self._fps >= 30:
+                color = "#f59e0b"
+            else:
+                color = "#ef4444"
+            
+            self._fps_lbl.config(text=f"FPS: {self._fps}", fg=color)
+        self._bekos.root.after(16, self._fps_loop)
+    
+    def _apply_wp(self, color):
+        self._bekos.set_wp("color", color=color)
+        self._bekos.storage.set("wallpaper_color", color)
+    
+    def _tg(self):
+        self._bekos.theme.toggle()
+        self._bekos.refresh_theme()
+        self._ub()
+    
+    def _pick_accent(self):
+        color = colorchooser.askcolor(title="Choose Accent Color")[1]
+        if color:
+            self._bekos.theme.set_accent(color)
+            self._bekos.refresh_theme()
+    
+    def _ub(self):
+        current = self._bekos.theme.name
+        target = "Aurora Light" if current == "Nebula Dark" else "Nebula Dark"
+        self._tb.config(text=f"Switch to {target}")
+    
+    def _ci(self):
+        p = filedialog.askopenfilename(title="Wallpaper", 
+                                       filetypes=[("Images", "*.png *.jpg *.jpeg"), ("All", "*.*")])
+        if p:
+            self._bekos.set_wp("image", image_path=p)
+    
+    def _ri(self):
+        self._bekos.set_wp("color", color=self._bekos.storage.get("wallpaper_color", "#0a0a1a"))
+        self._bekos.storage.set("wallpaper_type", "color")
+        self._bekos.storage.set("wallpaper_image", "")
+    
+    def _rf(self):
+        self._il.config(text=f"bekOS Nebula Edition v21.0\n"
+                        f"Theme: {self._bekos.theme.name}\n"
+                        f"FPS: {self._fps}\n"
+                        f"Active Windows: {len(self._bekos.wm._windows)}\n"
+                        f"Accent: {self._bekos.theme.accent_color}")
+    
+    def apply_theme(self):
+        super().apply_theme()
+        self._ub()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# MAIN OS - NEBULA EDITION
+# ═══════════════════════════════════════════════════════════════════
+
+class BekOS:
+    def __init__(self):
+        print(f"\n{'='*60}")
+        print(f"  Bek OS v21.0 — NEBULA EDITION")
+        print(f"  PREMIUM UI | GLASSMORPHISM | NEON ACCENTS")
+        print(f"{'='*60}\n")
+        
+        self.root = tk.Tk()
+        self.root.title("Bek OS Nebula Edition")
+        self.root.geometry("1150x720")
+        self.root.minsize(850, 520)
+        
+        self.storage = Storage()
+        self.theme = Theme(self.storage)
+        self.vfs = VirtualFS(self.storage)
+        self.wm = WindowManager()
+        
+        self.desktop = None
+        self.taskbar = None
+        self.menu = None
+        self._icons = []
+        self.desktop_clock = None
+        
+        self._wpt = self.storage.get("wallpaper_type", "gradient")
+        self._wpc = self.storage.get("wallpaper_color", "#0a0a1a")
+        self._wpi = self.storage.get("wallpaper_image", "")
+        self._fs = self.storage.get("fullscreen", True)
+        
+        self._bgcv = None
+        self._bgph = None
+        
+        self._apps = {
+            "vscode": lambda: VSCodeApp(self),
+            "word": lambda: WordApp(self),
+            "excel": lambda: ExcelApp(self),
+            "paint": lambda: PaintApp(self),
+            "game": lambda: GameStudioApp(self),
+            "chess": lambda: ChessApp(self),
+            "maze": lambda: Maze3DApp(self),
+            "snake": lambda: SnakeApp(self),
+            "notepad": lambda: NotepadApp(self),
+            "files": lambda: FileManagerApp(self),
+            "browser": lambda: BrowserApp(self),
+            "settings": lambda: SettingsApp(self),
+        }
+        
+        self.root.protocol("WM_DELETE_WINDOW", self._ex)
+        
+        if self._fs:
+            self.root.attributes("-fullscreen", True)
+        
+        self.root.bind("<F11>", lambda e: self._tfs())
+        self.root.bind("<Escape>", lambda e: self._efs())
+        
+        BootScreen(self.root, self._init)
+    
+    def _init(self):
+        self.desktop = tk.Frame(self.root, bg=self._wpc)
+        self.desktop.place(x=0, y=0, relwidth=1, relheight=1)
+        
+        # Create animated gradient background
+        self._create_gradient_bg()
+        
+        # Desktop icons
+        saved = self.storage.get("icon_positions", {})
+        icons = [
+            ("💻", "VS Code", "vscode", 30, 30),
+            ("📄", "Word", "word", 30, 120),
+            ("📊", "Excel", "excel", 30, 210),
+            ("🎨", "Paint", "paint", 30, 300),
+            ("🎮", "Game Studio", "game", 30, 390),
+            ("♟", "Chess", "chess", 150, 30),
+            ("🏰", "3D Maze", "maze", 150, 120),
+            ("🐍", "Snake", "snake", 150, 210),
+            ("📁", "Files", "files", 150, 300),
+            ("🌐", "Browser", "browser", 150, 390),
+            ("⚙", "Settings", "settings", 270, 30),
+            ("📝", "Notepad", "notepad", 270, 120),
+        ]
+        
+        for emoji, label, app_id, dx, dy in icons:
+            pos = saved.get(app_id, [dx, dy])
+            self._icons.append(DesktopIcon(self, emoji, label, app_id, pos[0], pos[1]))
+        
+        self.desktop_clock = DesktopClock(self)
+        self.taskbar = Taskbar(self)
+        self.menu = StartMenu(self)
+        
+        self.desktop.bind("<Button-3>", lambda e: self._ctx(e))
+    
+    def _create_gradient_bg(self):
+        """Create animated gradient background"""
+        if HAS_PIL:
+            try:
+                self._bgcv = tk.Canvas(self.desktop, highlightthickness=0, bd=0)
+                self._bgcv.place(relwidth=1, relheight=1)
+                self._bgcv.lower()
+                
+                def draw_gradient(step=0):
+                    if not self._bgcv:
+                        return
+                    
+                    w = self.desktop.winfo_width() or 1150
+                    h = self.desktop.winfo_height() or 720
+                    
+                    if w < 10 or h < 10:
+                        self.root.after(100, lambda: draw_gradient(step))
+                        return
+                    
+                    # Create gradient image
+                    img = Image.new('RGB', (w, h))
+                    draw = ImageDraw.Draw(img)
+                    
+                    # Dynamic colors based on theme and step
+                    base_r, base_g, base_b = 10, 10, 26
+                    accent_color = self.theme.accent_color.lstrip('#')
+                    ar, ag, ab = int(accent_color[0:2], 16), int(accent_color[2:4], 16), int(accent_color[4:6], 16)
+                    
+                    for y in range(h):
+                        progress = y / h
+                        # Subtle color shift
+                        r = int(base_r + (ar - base_r) * progress * 0.3)
+                        g = int(base_g + (ag - base_g) * progress * 0.3)
+                        b = int(base_b + (ab - base_b) * progress * 0.3)
+                        
+                        # Add subtle wave effect
+                        wave = math.sin((y / 100) + (step / 50)) * 5
+                        r = max(0, min(255, r + int(wave)))
+                        b = max(0, min(255, b - int(wave)))
+                        
+                        for x in range(w):
+                            draw.point((x, y), fill=(r, g, b))
+                    
+                    self._bgph = ImageTk.PhotoImage(img)
+                    self._bgcv.delete("all")
+                    self._bgcv.create_image(0, 0, image=self._bgph, anchor="nw")
+                    
+                    # Animate
+                    self.root.after(50, lambda: draw_gradient(step + 1))
+                
+                draw_gradient()
+                return
+            except:
+                pass
+        
+        self.desktop.config(bg=self._wpc)
+    
+    def _awp(self):
+        """Apply wallpaper"""
+        if not self.desktop:
+            return
+        
+        if self._bgcv:
+            try:
+                self._bgcv.destroy()
+            except:
+                pass
+            self._bgcv = None
+        
+        if self._wpt == "image" and self._wpi and HAS_PIL:
+            try:
+                img = Image.open(self._wpi)
+                self._bgcv = tk.Canvas(self.desktop, highlightthickness=0, bd=0)
+                self._bgcv.place(relwidth=1, relheight=1)
+                self._bgcv.lower()
+                
+                def _rs(ev=None):
+                    if not self._bgcv:
+                        return
+                    w = ev.width if ev else self.desktop.winfo_width()
+                    h = ev.height if ev else self.desktop.winfo_height()
+                    if w < 10 or h < 10:
+                        return
+                    try:
+                        iw, ih = img.size
+                        sc = max(w / iw, h / ih)
+                        nw, nh = int(iw * sc), int(ih * sc)
+                        rs = img.resize((nw, nh), Image.LANCZOS)
+                        l, t = (nw - w) // 2, (nh - h) // 2
+                        cr = rs.crop((l, t, l + w, t + h))
+                        self._bgph = ImageTk.PhotoImage(cr)
+                        self._bgcv.delete("all")
+                        self._bgcv.create_image(0, 0, image=self._bgph, anchor="nw")
+                    except:
+                        pass
+                
+                self._bgcv.bind("<Configure>", _rs)
+                _rs()
+                return
+            except:
+                pass
+        
+        # Use gradient background
+        self._create_gradient_bg()
+    
+    def set_wp(self, wp_type, color=None, image_path=None):
+        self._wpt = wp_type
+        if color:
+            self._wpc = color
+            self.storage.set("wallpaper_color", color)
+        if image_path:
+            self._wpi = image_path
+            self.storage.set("wallpaper_image", image_path)
+        self.storage.set("wallpaper_type", wp_type)
+        self._awp()
+    
+    def launch(self, aid):
+        if aid in self._apps:
+            try:
+                self._apps[aid]()
+            except Exception as e:
+                messagebox.showerror("Error", f"Cannot open {aid}:\n{e}")
+    
+    def toggle_menu(self):
+        if self.menu:
+            self.menu.toggle()
+    
+    def deselect(self):
+        for ic in self._icons:
+            ic.deselect()
+    
+    def refresh_theme(self):
+        if self.desktop and self._wpt == "color":
+            self.desktop.config(bg=self._wpc)
+        if self.taskbar:
+            self.taskbar.apply_theme()
+        if self.desktop_clock:
+            self.desktop_clock.apply_theme()
+        for ic in self._icons:
+            ic.apply_theme()
+        for w in self.wm._windows:
+            try:
+                w.apply_theme()
+            except:
+                pass
+    
+    def _ctx(self, ev):
+        T = self.theme.get
+        m = tk.Menu(self.root, tearoff=0, bg=T("menu_bg"), fg=T("menu_item_fg"),
+                   activebackground=T("menu_item_hover"), 
+                   font=("SF Pro Display", 10))
+        m.add_command(label="📄 New File", 
+                     command=lambda: self.vfs.create_file("/Documents", "new.txt", ""))
+        m.add_separator()
+        m.add_command(label="🔄 Refresh", command=self.refresh_theme)
+        m.add_command(label="🖼 Wallpaper", command=self._chwp)
+        try:
+            m.tk_popup(ev.x_root, ev.y_root)
+        finally:
+            m.grab_release()
+    
+    def _chwp(self):
+        p = filedialog.askopenfilename(title="Wallpaper", 
+                                       filetypes=[("Images", "*.png *.jpg *.jpeg"), ("All", "*.*")])
+        if p:
+            self.set_wp("image", image_path=p)
+    
+    def _tfs(self):
+        self._fs = not self._fs
+        self.root.attributes("-fullscreen", self._fs)
+        self.storage.set("fullscreen", self._fs)
+    
+    def _efs(self):
+        if self._fs:
+            self._fs = False
+            self.root.attributes("-fullscreen", False)
+            self.storage.set("fullscreen", False)
+    
+    def _ex(self):
+        if messagebox.askyesno("Shut Down", "Exit Bek OS Nebula Edition?"):
+            self.storage._write()
+        if self.taskbar:
+            self.taskbar.destroy()
+        self.root.destroy()
+    
+    shutdown = _ex
+    
+    def run(self):
+        self.root.mainloop()
+
+
+class BootScreen:
+    def __init__(self, root, on_done):
+        self._rt = root
+        self._od = on_done
+        self._p = 0
+        self._b()
+    
+    def _b(self):
+        self._fr = tk.Frame(self._rt, bg="#0a0a1a")
+        self._fr.place(relwidth=1, relheight=1)
+        
+        # Center container
+        c = tk.Frame(self._fr, bg="#0a0a1a")
+        c.place(relx=0.5, rely=0.45, anchor="center")
+        
+        # Premium boot logo
+        logo_frame = tk.Frame(c, bg="#0a0a1a")
+        logo_frame.pack()
+        
+        # Animated logo circle
+        logo_canvas = tk.Canvas(logo_frame, width=80, height=80, 
+                               bg="#0a0a1a", highlightthickness=0)
+        logo_canvas.pack()
+        
+        # Draw nebula logo
+        logo_canvas.create_oval(10, 10, 70, 70, outline="#6c5ce7", width=2)
+        logo_canvas.create_oval(15, 15, 65, 65, outline="#a78bfa", width=1)
+        logo_canvas.create_text(40, 40, text="✦", fill="#6c5ce7", 
+                               font=("SF Pro Display", 28, "bold"))
+        
+        tk.Label(c, text="Bek OS Nebula", bg="#0a0a1a", fg="#e0e0f0",
+                font=("SF Pro Display", 32, "bold")).pack(pady=(12, 4))
+        
+        tk.Label(c, text="v21.0 Premium Edition", bg="#0a0a1a", fg="#a78bfa",
+                font=("SF Pro Display", 11)).pack(pady=(0, 20))
+        
+        # Progress bar
+        self._cv = tk.Canvas(c, width=280, height=4, bg="#1a1a3a", highlightthickness=0)
+        self._cv.pack()
+        
+        self._lb = tk.Label(c, text="Initializing system...", bg="#0a0a1a", fg="#8888aa",
+                           font=("SF Pro Display", 8))
+        self._lb.pack(pady=(10, 0))
+        
+        self._a()
+    
+    def _a(self):
+        messages = {
+            20: "Loading kernel...",
+            40: "Starting services...",
+            60: "Preparing desktop...",
+            80: "Loading components...",
+            100: "✦ Welcome to Nebula ✦"
+        }
+        
+        for target, msg in messages.items():
+            if self._p < target:
+                self._p = target
+                w = int(280 * target / 100)
+                self._cv.delete("all")
+                self._cv.create_rectangle(0, 0, w, 4, fill="#6c5ce7", outline="")
+                self._lb.config(text=msg)
+                break
+        
+        if self._p >= 100:
+            self._rt.after(400, self._f)
+        else:
+            self._rt.after(random.randint(60, 100), self._a)
+    
+    def _f(self):
+        self._fr.destroy()
+        self._od()
+
+
+# ═══════════════════════════════════════════════════════════════════
+# ENTRY POINT
+# ═══════════════════════════════════════════════════════════════════
+
+if __name__ == "__main__":
+    print("╔══════════════════════════════════════════════════════════╗")
+    print("║     Bek OS v21.0 — NEBULA EDITION                       ║")
+    print("║     PREMIUM REDESIGN | MODERN UI | GLASSMORPHISM        ║")
+    print("╚══════════════════════════════════════════════════════════╝")
+    random.seed()
+    BekOS().run()
